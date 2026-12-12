@@ -47,7 +47,7 @@ def _show(outcome: live.Outcome) -> None:
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Pass rate", f"{s.pass_rate:.0%}", f"{s.passed}/{s.total} cases", delta_color="off")
     m2.metric("Cost of this run", f"${s.cost_usd:.5f}")
-    m3.metric("Latency p50 / p95", f"{s.latency_p50_ms:.0f} / {s.latency_p95_ms:.0f} ms")
+    m3.metric("Slowest (p95)", f"{s.latency_p95_ms:.0f} ms")
     m4.metric("Took", f"{s.duration_s:.1f} s")
     failing = [c for c in run.cases if not c.passed and c.error_kind != "budget"]
     if not failing:
