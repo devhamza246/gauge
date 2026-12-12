@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-import anthropic
+anthropic = pytest.importorskip("anthropic")   # the `live` extra
 from gauge import BudgetExceeded, SpendCap
 from gauge.server import live
 
