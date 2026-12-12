@@ -1,0 +1,20 @@
+{"id": "t001", "input": "I was charged twice for my invoice this month, please fix this ASAP", "expected": {"category": "billing", "priority": "high"}, "tags": ["billing"]}
+{"id": "t002", "input": "Where can I download last month's invoice?", "expected": {"category": "billing", "priority": "medium"}, "tags": ["billing"]}
+{"id": "t003", "input": "Question: can I pay by card instead of bank transfer?", "expected": {"category": "billing", "priority": "low"}, "tags": ["billing"]}
+{"id": "t004", "input": "My payment failed but the money left my card, I need a refund", "expected": {"category": "billing", "priority": "medium"}, "tags": ["billing"]}
+{"id": "t005", "input": "I'm wondering how the subscription price changes next year", "expected": {"category": "billing", "priority": "low"}, "tags": ["billing"]}
+{"id": "t006", "input": "The API returns a 500 error on every request, we are down", "expected": {"category": "technical", "priority": "high"}, "tags": ["technical"]}
+{"id": "t007", "input": "The dashboard is slow when I open the reports page", "expected": {"category": "technical", "priority": "medium"}, "tags": ["technical"]}
+{"id": "t008", "input": "Just checking: is there a rate limit on the API?", "expected": {"category": "technical", "priority": "low"}, "tags": ["technical"]}
+{"id": "t009", "input": "The export button is broken and nothing downloads", "expected": {"category": "technical", "priority": "medium"}, "tags": ["technical"]}
+{"id": "t010", "input": "The app crash happens on startup and we cannot work", "expected": {"category": "technical", "priority": "high"}, "tags": ["technical"]}
+{"id": "t011", "input": "I am locked out of my account and cannot log in", "expected": {"category": "account", "priority": "high"}, "tags": ["account"]}
+{"id": "t012", "input": "How do I change my email address on the profile?", "expected": {"category": "account", "priority": "low"}, "tags": ["account"]}
+{"id": "t013", "input": "I forgot my password and the reset link has expired", "expected": {"category": "account", "priority": "medium"}, "tags": ["account"]}
+{"id": "t014", "input": "Is it possible to enable two-factor login for my team?", "expected": {"category": "account", "priority": "low"}, "tags": ["account"]}
+{"id": "t015", "input": "My username shows the old company name", "expected": {"category": "account", "priority": "medium"}, "tags": ["account"]}
+{"id": "t016", "input": "My package has not arrived and the tracking has not updated in a week", "expected": {"category": "shipping", "priority": "medium"}, "tags": ["shipping"]}
+{"id": "t017", "input": "The courier marked it delivered but nothing came, urgent please", "expected": {"category": "shipping", "priority": "high"}, "tags": ["shipping"]}
+{"id": "t018", "input": "Curious when the next batch will be shipped", "expected": {"category": "shipping", "priority": "low"}, "tags": ["shipping"]}
+{"id": "t019", "input": "The delivery address label has a typo", "expected": {"category": "shipping", "priority": "medium"}, "tags": ["shipping"]}
+{"id": "t020", "input": "Tracking says my package arrived at the wrong city", "expected": {"category": "shipping", "priority": "medium"}, "tags": ["shipping"]}

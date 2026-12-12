@@ -96,6 +96,7 @@ class CaseResult(BaseModel):
     error: str | None = None
     # "app": the app raised or timed out (a real failure). "scorer": the output could not be scored, e.g.
     # the judge cassette has no recorded reply; a setup problem, reported apart from quality regressions.
+    # "budget": a spend cap stopped the call before it was sent; also not a quality result.
     error_kind: str | None = None
 
 

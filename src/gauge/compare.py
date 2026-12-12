@@ -18,12 +18,15 @@ class Verdict:
     baseline: RunResult | None = None
 
 
+NOT_EVALUATED = ("scorer", "budget")  # error kinds that say nothing about quality
+
+
 def _scored_pass_rate(run: RunResult) -> float | None:
     """Pass rate over the cases that could be scored, so a setup problem is not also read as a quality drop.
     None when no case could be scored."""
     if not run.cases:
         return run.summary.pass_rate
-    scored = [c for c in run.cases if c.error_kind != "scorer"]
+    scored = [c for c in run.cases if c.error_kind not in NOT_EVALUATED]
     return (sum(c.passed for c in scored) / len(scored)) if scored else None
 
 
@@ -31,14 +34,20 @@ def compare(current: RunResult, baseline: RunResult | None, thresholds: Threshol
     t = thresholds or current.thresholds
     verdict = Verdict(passed=True, baseline=baseline)
     cs = current.summary
-    verdict.unscored = [c for c in current.cases if c.error_kind == "scorer"]
-    if verdict.unscored:
-        replay_miss = any("no recorded judge response" in (c.error or "") for c in verdict.unscored)
+    verdict.unscored = [c for c in current.cases if c.error_kind in NOT_EVALUATED]
+    unscorable = [c for c in verdict.unscored if c.error_kind == "scorer"]
+    over_budget = [c for c in verdict.unscored if c.error_kind == "budget"]
+    if unscorable:
+        replay_miss = any("no recorded judge response" in (c.error or "") for c in unscorable)
         verdict.reasons.append(
-            f"{len(verdict.unscored)} case(s) could not be scored, so their quality is unknown"
+            f"{len(unscorable)} case(s) could not be scored, so their quality is unknown"
             + ("; the judge cassette has no reply for their new output: re-record it with "
                "`gauge baseline --judge-mode auto` (needs an API key) and commit the cassette" if replay_miss else "")
             + ". This is a setup problem, not a measured quality drop")
+    if over_budget:
+        verdict.reasons.append(
+            f"{len(over_budget)} case(s) were not run because the spend cap was reached, so their quality is "
+            "unknown. This is a budget limit, not a measured quality drop")
     current_rate = _scored_pass_rate(current)
     if t.min_pass_rate is not None and current_rate is not None and current_rate < t.min_pass_rate:
         verdict.reasons.append(f"pass rate {current_rate:.1%} is below the required minimum {t.min_pass_rate:.1%}")
@@ -57,7 +66,7 @@ def compare(current: RunResult, baseline: RunResult | None, thresholds: Threshol
     cur_by_id = {c.case_id: c for c in current.cases}
     for case_id, case in cur_by_id.items():
         before = base_by_id.get(case_id)
-        if case.error_kind == "scorer":
+        if case.error_kind in NOT_EVALUATED:
             continue
         if before and before.passed and not case.passed:
             verdict.new_failures.append(case)
@@ -134,12 +143,13 @@ def render_markdown(current: RunResult, verdict: Verdict, max_cases: int = 10) -
         lines.append("")
         lines.extend(f"_Note: {n}._" for n in verdict.notes)
     if verdict.unscored:
-        lines.append(f"\n**Cases that could not be scored** ({len(verdict.unscored)}; setup problem, not a quality result)")
+        lines.append(f"\n**Cases that could not be evaluated** ({len(verdict.unscored)}; setup problem or spend cap, "
+                     "not a quality result)")
         for case in verdict.unscored[:max_cases]:
             lines.append(f"- `{case.case_id}`: {_clip(case.error, 240)}")
         if len(verdict.unscored) > max_cases:
             lines.append(f"- …and {len(verdict.unscored) - max_cases} more.")
-    failing = verdict.new_failures or ([c for c in current.cases if not c.passed and c.error_kind != "scorer"]
+    failing = verdict.new_failures or ([c for c in current.cases if not c.passed and c.error_kind not in NOT_EVALUATED]
                                        if verdict.baseline is None else [])
     if failing:
         title = "Cases that passed on the baseline and now fail" if verdict.new_failures else "Failing cases"

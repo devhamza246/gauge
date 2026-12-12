@@ -47,7 +47,7 @@ def test_judge_cassette_miss_is_a_setup_problem_not_a_regression(tmp_path):
     assert not any("pass rate fell" in r for r in verdict.reasons)
 
     md = render_markdown(cur, verdict)
-    assert "Cases that could not be scored" in md and "no recorded judge response" in md
+    assert "Cases that could not be evaluated" in md and "no recorded judge response" in md
     assert "Cases that passed on the baseline and now fail" not in md
 
 

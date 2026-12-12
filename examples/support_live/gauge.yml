@@ -1,0 +1,21 @@
+# The support-triage suite against a real model (Claude Haiku 5.5), under a hard daily spend cap.
+# The 20 distinct tickets of ../support_bot (one per template; the simulated suite repeats them with suffixes).
+# Labels were written for the simulated example; a real model disagrees with a few of them, and that is
+# reported as is rather than relabelled to raise the score.
+name: support-bot-live
+dataset: dataset.jsonl
+app: support_live.app:triage
+concurrency: 4
+timeout_s: 60
+scorers:
+  - type: json_schema
+    name: valid_json
+    schema:
+      type: object
+      required: [category, priority]
+      properties:
+        category: { enum: [billing, technical, account, shipping] }
+        priority: { enum: [low, medium, high] }
+  - type: field_match
+    name: correct_fields
+    fields: [category, priority]

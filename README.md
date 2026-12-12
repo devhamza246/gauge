@@ -6,8 +6,9 @@ Gauge is a small Python library, CLI and self-hostable dashboard. You describe y
 your app, and it runs the cases in parallel, traces every LLM call (prompt, output, tokens, latency, cost), scores the
 results, stores them per commit and fails the pull request when quality, cost or latency regress against `main`.
 
-**Live:** [dashboard](https://gauge.hamzacodes.dev) (Docsift and Stacklight results, plus the example app's
-passing `main` run and a failing PR run) · [the failing demo PR](https://github.com/devhamza246/gauge/pull/1)
+**Live:** [dashboard](https://gauge.hamzacodes.dev) (a daily run on a real model, `support-bot-live`; results imported
+from Docsift, Stacklight and other projects; the simulated example's passing `main` run and a failing PR run) ·
+[the failing demo PR](https://github.com/devhamza246/gauge/pull/1)
 
 ## Quickstart
 
@@ -58,6 +59,12 @@ which reproduces it end to end.
 
 Prices live in `gauge/pricing.py` and are overridable per suite (`pricing:` in gauge.yml, USD per million tokens).
 
+**Spend cap.** `wrap_anthropic(client, cap=SpendCap(0.01, ledger="spend.json"))` (or `wrap_openai`) enforces a hard
+daily cap in USD. Before each call is sent it reserves the worst case (all of `max_tokens`, plus an overestimate of
+the input at one token per 3 characters) and raises `BudgetExceeded` if that could cross the cap; the reservation
+is then replaced by the real cost. Spend is kept per UTC day in the ledger, so a restart does not reset it. Cases the
+cap stops are reported as *not evaluated*, never as quality failures.
+
 ## CLI
 
 ```
@@ -85,12 +92,18 @@ gauge ci --server https://your-gauge-host --token "$GAUGE_TOKEN"
 
 Honest status, so you can weigh the claims:
 
-- **Tested:** 54 tests, run on Linux and Windows in CI, cover the scorers, judge cassettes, runner and timeouts, tracing (streamed and async), regression logic, storage, API auth and the CLI,
+- **Tested:** 62 tests, run on Linux and Windows in CI, cover the scorers, judge cassettes, runner and timeouts, tracing (streamed and async), the spend cap, regression logic, storage, API auth and the CLI,
   including a degrade-the-prompt run that must fail the gate.
-- **The example app uses a simulated model.** `examples/support_bot` runs a deterministic keyword "LLM" so the demo is
-  free and reproducible. Its 100-case suite finishes in well under a second, so the "100 cases in under 5 minutes"
-  target is only demonstrated for that simulation; real runtime depends on your model's latency and your concurrency.
-  Swap in `wrap_anthropic` / `wrap_openai` to evaluate a real model.
+- **The CI example uses a simulated model.** `examples/support_bot` runs a deterministic keyword "LLM" so the CI gate
+  and the failing-PR demo are free and reproducible.
+- **A real model runs daily.** `examples/support_live` sends the same prompt and the 20 distinct tickets to
+  `claude-haiku-5-5` (structured JSON output, low effort, thinking off) once a day on the server, under a
+  $0.01/day cap, and uploads the run to the dashboard. First run (2026-12-12): **15/20 (75%)**, category right on
+  20/20, all 5 misses on priority; 20 calls cost **$0.00097**, p50 0.9 s, p95 3.9 s, 8 s for the suite at concurrency 4.
+  Read the score with the labels in mind: they were written for the simulator, and in at least two misses (t002, an
+  invoice-download question, and t004, money taken for a failed payment) the model follows the prompt's own rules
+  better than the label does. They are kept as they are, not relabelled to raise the score. Reproduce with
+  `pip install ".[live]"` and `python examples/support_live/run_daily.py --once` (needs `ANTHROPIC_API_KEY`).
 - **Real data:** results from the Docsift (40 documents) and Stacklight (53 questions) eval harnesses are imported into
   the hosted dashboard with `gauge import`. They are those projects' own numbers, not re-measured by Gauge.
 - **Judge calibration: 19 of 20 (95%) agreement with human labels** for the `rag_faithfulness` scorer with `claude-haiku-5-5`

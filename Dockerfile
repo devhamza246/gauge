@@ -4,8 +4,9 @@ ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install ".[server]" && cp src/gauge/server/dashboard.py /app/dashboard.py \
- && useradd --create-home --uid 10001 gauge
+RUN pip install ".[server,live]" && cp src/gauge/server/dashboard.py /app/dashboard.py \
+ && useradd --create-home --uid 10001 gauge && mkdir /data && chown gauge /data
+COPY examples ./examples
 USER gauge
 EXPOSE 8000 8501
 CMD ["uvicorn", "gauge.server.api:app", "--host", "0.0.0.0", "--port", "8000"]

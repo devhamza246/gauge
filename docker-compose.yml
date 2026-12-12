@@ -61,8 +61,33 @@ services:
       - "127.0.0.1:${GAUGE_UI_PORT:-8811}:8501"
     networks: [default, ingress_default]
 
+  # Optional: the live suite (examples/support_live) on Claude Haiku 5.5, once a day, under a hard daily
+  # spend cap, uploaded to the API above. Off unless enabled: set COMPOSE_PROFILES=live and ANTHROPIC_API_KEY
+  # in .env. The cap's ledger lives on the live-data volume, so restarts cannot reset the day's spend.
+  live-eval:
+    container_name: gauge-live-eval
+    build: .
+    profiles: [live]
+    restart: unless-stopped
+    command: ["python", "/app/examples/support_live/run_daily.py"]
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env for the live profile}
+      GAUGE_SERVER: http://api:8000
+      GAUGE_TOKEN: ${GAUGE_TOKEN}
+      GAUGE_LIVE_DAILY_CAP_USD: ${GAUGE_LIVE_DAILY_CAP_USD:-0.01}
+      GAUGE_LIVE_AT: ${GAUGE_LIVE_AT:-05:17}
+      GAUGE_LIVE_LEDGER: /data/live-spend.json
+      GAUGE_LIVE_STATE: /data/live-state.json
+    volumes:
+      - live-data:/data
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [default]
+
 volumes:
   pgdata:
+  live-data:
 
 networks:
   ingress_default:

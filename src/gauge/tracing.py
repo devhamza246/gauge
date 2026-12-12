@@ -16,6 +16,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
+from .budget import BudgetExceeded, SpendCap, worst_case_cost
 from .models import LLMCall
 from .pricing import cost_usd
 
@@ -95,23 +96,45 @@ class _Proxy:
         return getattr(object.__getattribute__(self, "_target"), name)
 
 
-def _wrap_namespace(obj: Any, name: str) -> Any:
+def _wrap_namespace(obj: Any, name: str, cap: "SpendCap | None" = None) -> Any:
     patched: dict[str, Callable] = {}
     if name == "messages":
         if hasattr(obj, "create"):
-            patched["create"] = _traced(obj.create, ANTHROPIC)
+            patched["create"] = _traced(obj.create, ANTHROPIC, cap)
         if hasattr(obj, "stream"):
-            patched["stream"] = _traced_stream_manager(obj.stream, ANTHROPIC)
+            patched["stream"] = _traced_stream_manager(obj.stream, ANTHROPIC, cap)
     if name == "completions" and hasattr(obj, "create"):
-        patched["create"] = _traced(obj.create, OPENAI)
+        patched["create"] = _traced(obj.create, OPENAI, cap)
     return _Proxy(obj, patched)
+
+
+class _Reservation:
+    """A worst-case cost held against a SpendCap until the call's real cost is known."""
+
+    def __init__(self, cap: "SpendCap | None", kwargs: dict[str, Any]):
+        self.cap, self.amount, self.open = cap, 0.0, cap is not None
+        if cap is None:
+            return
+        model = kwargs.get("model", "unknown")
+        max_tokens = kwargs.get("max_tokens") or kwargs.get("max_completion_tokens")
+        if not max_tokens:
+            raise BudgetExceeded("a capped call must set max_tokens, so its worst-case cost is known")
+        self.amount = cap.reserve(worst_case_cost(model, _prompt_of(kwargs), max_tokens))
+
+    def settle(self, actual: float | None) -> None:
+        """Replace the reservation with the real cost. Unknown (failed call): keep the worst case."""
+        if self.open:
+            self.open = False
+            self.cap.settle(self.amount, self.amount if actual is None else actual)
 
 
 class _Accumulator:
     """Collects text and token usage from a stream of events, then records one call when the stream ends."""
 
-    def __init__(self, provider: "_ProviderShape", model: str, prompt: Any, start: float):
+    def __init__(self, provider: "_ProviderShape", model: str, prompt: Any, start: float,
+                 reservation: _Reservation | None = None):
         self.provider, self.model, self.prompt, self.start = provider, model, prompt, start
+        self.reservation = reservation or _Reservation(None, {})
         self.text: list[str] = []
         self.input_tokens = 0
         self.output_tokens = 0
@@ -129,10 +152,13 @@ class _Accumulator:
             self.text = [self.provider.text(final)]
             self.model = getattr(final, "model", None) or self.model
         output = "".join(self.text)
-        record_call(model=self.model, prompt=self.prompt, output=output, error=error,
-                    input_tokens=self.input_tokens or (estimate_tokens(self.prompt) if output else 0),
-                    output_tokens=self.output_tokens or estimate_tokens(output),
-                    latency_ms=(time.perf_counter() - self.start) * 1000)
+        call = record_call(model=self.model, prompt=self.prompt, output=output, error=error,
+                           input_tokens=self.input_tokens or (estimate_tokens(self.prompt) if output else 0),
+                           output_tokens=self.output_tokens or estimate_tokens(output),
+                           latency_ms=(time.perf_counter() - self.start) * 1000)
+        # Usage reported by the provider is exact; without it (or after an error) keep the worst case.
+        exact = bool(self.input_tokens and self.output_tokens) and error is None
+        self.reservation.settle(call.cost_usd if exact else None)
 
 
 class _TracedStream:
@@ -190,25 +216,28 @@ def _prompt_of(kwargs: dict[str, Any]) -> dict[str, Any]:
     return {k: kwargs[k] for k in ("system", "messages") if k in kwargs}
 
 
-def _traced(fn: Callable, provider: "_ProviderShape") -> Callable:
+def _traced(fn: Callable, provider: "_ProviderShape", cap: "SpendCap | None" = None) -> Callable:
     """Trace ``create``: plain responses, ``stream=True`` responses, and async clients (awaitable results)."""
     @functools.wraps(fn)
     def inner(*args: Any, **kwargs: Any) -> Any:
         start = time.perf_counter()
         model = kwargs.get("model", "unknown")
         prompt = _prompt_of(kwargs)
+        reservation = _Reservation(cap, kwargs)  # raises BudgetExceeded before anything is sent
 
         def failed(exc: Exception) -> None:
             record_call(model=model, prompt=prompt, latency_ms=(time.perf_counter() - start) * 1000,
                         error=f"{type(exc).__name__}: {exc}")
+            reservation.settle(None)
 
         def done(response: Any) -> Any:
             if kwargs.get("stream"):
-                return _TracedStream(response, _Accumulator(provider, model, prompt, start))
+                return _TracedStream(response, _Accumulator(provider, model, prompt, start, reservation))
             tokens_in, tokens_out = provider.usage(response)
-            record_call(model=getattr(response, "model", None) or model, prompt=prompt,
-                        output=provider.text(response), input_tokens=tokens_in, output_tokens=tokens_out,
-                        latency_ms=(time.perf_counter() - start) * 1000)
+            call = record_call(model=getattr(response, "model", None) or model, prompt=prompt,
+                               output=provider.text(response), input_tokens=tokens_in, output_tokens=tokens_out,
+                               latency_ms=(time.perf_counter() - start) * 1000)
+            reservation.settle(call.cost_usd if (tokens_in or tokens_out) else None)
             return response
 
         try:
@@ -258,11 +287,18 @@ class _TracedStreamManager:
         return await self._manager.__aexit__(exc_type, exc, tb)
 
 
-def _traced_stream_manager(fn: Callable, provider: "_ProviderShape") -> Callable:
+def _traced_stream_manager(fn: Callable, provider: "_ProviderShape", cap: "SpendCap | None" = None) -> Callable:
     @functools.wraps(fn)
     def inner(*args: Any, **kwargs: Any) -> Any:
-        acc = _Accumulator(provider, kwargs.get("model", "unknown"), _prompt_of(kwargs), time.perf_counter())
-        return _TracedStreamManager(fn(*args, **kwargs), acc)
+        reservation = _Reservation(cap, kwargs)
+        acc = _Accumulator(provider, kwargs.get("model", "unknown"), _prompt_of(kwargs), time.perf_counter(),
+                           reservation)
+        try:
+            manager = fn(*args, **kwargs)
+        except Exception:
+            reservation.settle(None)
+            raise
+        return _TracedStreamManager(manager, acc)
     return inner
 
 
@@ -316,15 +352,16 @@ ANTHROPIC = _ProviderShape(_anthropic_usage, _anthropic_text, _anthropic_feed)
 OPENAI = _ProviderShape(_openai_usage, _openai_text, _openai_feed)
 
 
-def wrap_anthropic(client: Any) -> Any:
+def wrap_anthropic(client: Any, cap: "SpendCap | None" = None) -> Any:
     """Return a client (``Anthropic`` or ``AsyncAnthropic``) whose ``messages.create`` (including
-    ``stream=True``) and ``messages.stream`` calls are recorded with real token usage."""
-    return _Proxy(client, {"messages": _wrap_namespace(client.messages, "messages")})
+    ``stream=True``) and ``messages.stream`` calls are recorded with real token usage. With ``cap``, a call
+    that could take the day's spend over the cap raises ``BudgetExceeded`` instead of being sent."""
+    return _Proxy(client, {"messages": _wrap_namespace(client.messages, "messages", cap)})
 
 
-def wrap_openai(client: Any) -> Any:
+def wrap_openai(client: Any, cap: "SpendCap | None" = None) -> Any:
     """Return a client (``OpenAI`` or ``AsyncOpenAI``) whose ``chat.completions.create`` calls, streamed or not,
     are recorded. Streams report usage only with ``stream_options={"include_usage": True}``; otherwise tokens
     are estimated from the text."""
-    chat = _Proxy(client.chat, {"completions": _wrap_namespace(client.chat.completions, "completions")})
+    chat = _Proxy(client.chat, {"completions": _wrap_namespace(client.chat.completions, "completions", cap)})
     return _Proxy(client, {"chat": chat})

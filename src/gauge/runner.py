@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from .budget import BudgetExceeded
 from .dataset import load_cases, load_suite
 from .judge import Judge
 from .models import Case, CaseResult, RunResult, RunSummary, ScoreResult, ScorerSpec, Suite
@@ -77,6 +78,17 @@ def _score_case(case: Case, output: Any, suite_scorers: list[ScorerSpec], judge:
     return results
 
 
+def _caused_by(exc: BaseException, kind: type) -> bool:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, kind):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
 class AppTimeout(TimeoutError):
     pass
 
@@ -114,7 +126,8 @@ def run_case(case: Case, app: Callable[[Any], Any], suite: Suite, judge: Judge |
         except Exception as exc:  # the app failed or timed out: a failed case, never a crashed run
             result.latency_ms = (time.perf_counter() - start) * 1000
             result.error = f"{type(exc).__name__}: {exc}"[:500]
-            result.error_kind = "app"
+            # A spend cap that stopped the call is not a quality result: the case was not evaluated.
+            result.error_kind = "budget" if _caused_by(exc, BudgetExceeded) else "app"
         else:
             result.latency_ms = (time.perf_counter() - start) * 1000
             retrieved = None
