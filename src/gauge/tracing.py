@@ -3,14 +3,15 @@
 Three ways to record a call:
 
 * ``@observe(model="...")``      decorator for your own LLM function (tokens estimated unless returned)
-* ``wrap_anthropic(client)`` /   proxies that record real token usage automatically
-  ``wrap_openai(client)``
+* ``wrap_anthropic(client)`` /   proxies that record real token usage automatically, for sync and async
+  ``wrap_openai(client)``         clients, streamed or not
 * ``record_call(...)``           explicit, for any other provider or a local model
 """
 from __future__ import annotations
 
 import contextvars
 import functools
+import inspect
 import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
@@ -96,30 +97,172 @@ class _Proxy:
 
 def _wrap_namespace(obj: Any, name: str) -> Any:
     patched: dict[str, Callable] = {}
-    if name == "messages" and hasattr(obj, "create"):
-        patched["create"] = _traced(obj.create, _anthropic_usage, _anthropic_text)
+    if name == "messages":
+        if hasattr(obj, "create"):
+            patched["create"] = _traced(obj.create, ANTHROPIC)
+        if hasattr(obj, "stream"):
+            patched["stream"] = _traced_stream_manager(obj.stream, ANTHROPIC)
     if name == "completions" and hasattr(obj, "create"):
-        patched["create"] = _traced(obj.create, _openai_usage, _openai_text)
+        patched["create"] = _traced(obj.create, OPENAI)
     return _Proxy(obj, patched)
 
 
-def _traced(fn: Callable, usage_of: Callable, text_of: Callable) -> Callable:
+class _Accumulator:
+    """Collects text and token usage from a stream of events, then records one call when the stream ends."""
+
+    def __init__(self, provider: "_ProviderShape", model: str, prompt: Any, start: float):
+        self.provider, self.model, self.prompt, self.start = provider, model, prompt, start
+        self.text: list[str] = []
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.done = False
+
+    def feed(self, event: Any) -> None:
+        self.provider.feed(self, event)
+
+    def finish(self, error: str | None = None, final: Any = None) -> None:
+        if self.done:
+            return
+        self.done = True
+        if final is not None:  # a complete message snapshot is better than what we saw
+            self.input_tokens, self.output_tokens = self.provider.usage(final)
+            self.text = [self.provider.text(final)]
+            self.model = getattr(final, "model", None) or self.model
+        output = "".join(self.text)
+        record_call(model=self.model, prompt=self.prompt, output=output, error=error,
+                    input_tokens=self.input_tokens or (estimate_tokens(self.prompt) if output else 0),
+                    output_tokens=self.output_tokens or estimate_tokens(output),
+                    latency_ms=(time.perf_counter() - self.start) * 1000)
+
+
+class _TracedStream:
+    """Wraps a provider stream (sync or async); records the call once it is exhausted or closed."""
+
+    def __init__(self, inner: Any, acc: _Accumulator):
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "_acc", acc)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_inner"), name)
+
+    def __iter__(self) -> Iterator[Any]:
+        try:
+            for event in self._inner:
+                self._acc.feed(event)
+                yield event
+        except Exception as exc:
+            self._acc.finish(error=f"{type(exc).__name__}: {exc}")
+            raise
+        finally:
+            self._acc.finish()
+
+    async def __aiter__(self) -> Any:
+        try:
+            async for event in self._inner:
+                self._acc.feed(event)
+                yield event
+        except Exception as exc:
+            self._acc.finish(error=f"{type(exc).__name__}: {exc}")
+            raise
+        finally:
+            self._acc.finish()
+
+    def __enter__(self) -> "_TracedStream":
+        if hasattr(self._inner, "__enter__"):
+            self._inner.__enter__()
+        return self
+
+    def __exit__(self, *exc: Any) -> Any:
+        self._acc.finish()
+        return self._inner.__exit__(*exc) if hasattr(self._inner, "__exit__") else None
+
+    async def __aenter__(self) -> "_TracedStream":
+        if hasattr(self._inner, "__aenter__"):
+            await self._inner.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc: Any) -> Any:
+        self._acc.finish()
+        return await self._inner.__aexit__(*exc) if hasattr(self._inner, "__aexit__") else None
+
+
+def _prompt_of(kwargs: dict[str, Any]) -> dict[str, Any]:
+    return {k: kwargs[k] for k in ("system", "messages") if k in kwargs}
+
+
+def _traced(fn: Callable, provider: "_ProviderShape") -> Callable:
+    """Trace ``create``: plain responses, ``stream=True`` responses, and async clients (awaitable results)."""
     @functools.wraps(fn)
     def inner(*args: Any, **kwargs: Any) -> Any:
         start = time.perf_counter()
         model = kwargs.get("model", "unknown")
-        prompt = {k: kwargs[k] for k in ("system", "messages") if k in kwargs}
+        prompt = _prompt_of(kwargs)
+
+        def failed(exc: Exception) -> None:
+            record_call(model=model, prompt=prompt, latency_ms=(time.perf_counter() - start) * 1000,
+                        error=f"{type(exc).__name__}: {exc}")
+
+        def done(response: Any) -> Any:
+            if kwargs.get("stream"):
+                return _TracedStream(response, _Accumulator(provider, model, prompt, start))
+            tokens_in, tokens_out = provider.usage(response)
+            record_call(model=getattr(response, "model", None) or model, prompt=prompt,
+                        output=provider.text(response), input_tokens=tokens_in, output_tokens=tokens_out,
+                        latency_ms=(time.perf_counter() - start) * 1000)
+            return response
+
         try:
             response = fn(*args, **kwargs)
         except Exception as exc:
-            record_call(model=model, prompt=prompt, latency_ms=(time.perf_counter() - start) * 1000,
-                        error=f"{type(exc).__name__}: {exc}")
+            failed(exc)
             raise
-        tokens_in, tokens_out = usage_of(response)
-        record_call(model=getattr(response, "model", None) or model, prompt=prompt, output=text_of(response),
-                    input_tokens=tokens_in, output_tokens=tokens_out,
-                    latency_ms=(time.perf_counter() - start) * 1000)
-        return response
+        if inspect.isawaitable(response):  # async client
+            async def finish_async() -> Any:
+                try:
+                    awaited = await response
+                except Exception as exc:
+                    failed(exc)
+                    raise
+                return done(awaited)
+            return finish_async()
+        return done(response)
+    return inner
+
+
+class _TracedStreamManager:
+    """Wraps Anthropic's ``messages.stream(...)`` context manager (sync and async)."""
+
+    def __init__(self, manager: Any, acc: _Accumulator):
+        self._manager, self._acc, self._stream = manager, acc, None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._manager, name)
+
+    def _final(self) -> Any:
+        return getattr(self._stream, "current_message_snapshot", None)
+
+    def __enter__(self) -> Any:
+        self._stream = self._manager.__enter__()
+        return self._stream
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        self._acc.finish(error=f"{exc_type.__name__}: {exc}" if exc_type else None, final=self._final())
+        return self._manager.__exit__(exc_type, exc, tb)
+
+    async def __aenter__(self) -> Any:
+        self._stream = await self._manager.__aenter__()
+        return self._stream
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        self._acc.finish(error=f"{exc_type.__name__}: {exc}" if exc_type else None, final=self._final())
+        return await self._manager.__aexit__(exc_type, exc, tb)
+
+
+def _traced_stream_manager(fn: Callable, provider: "_ProviderShape") -> Callable:
+    @functools.wraps(fn)
+    def inner(*args: Any, **kwargs: Any) -> Any:
+        acc = _Accumulator(provider, kwargs.get("model", "unknown"), _prompt_of(kwargs), time.perf_counter())
+        return _TracedStreamManager(fn(*args, **kwargs), acc)
     return inner
 
 
@@ -142,12 +285,46 @@ def _openai_text(r: Any) -> str:
     return getattr(getattr(choices[0], "message", None), "content", "") if choices else ""
 
 
+def _anthropic_feed(acc: _Accumulator, event: Any) -> None:
+    kind = getattr(event, "type", None)
+    if kind == "message_start":
+        message = getattr(event, "message", None)
+        acc.model = getattr(message, "model", None) or acc.model
+        acc.input_tokens = int(getattr(getattr(message, "usage", None), "input_tokens", 0) or 0)
+    elif kind == "content_block_delta":
+        acc.text.append(getattr(getattr(event, "delta", None), "text", "") or "")
+    elif kind == "message_delta":
+        acc.output_tokens = int(getattr(getattr(event, "usage", None), "output_tokens", 0) or 0)
+
+
+def _openai_feed(acc: _Accumulator, chunk: Any) -> None:
+    acc.model = getattr(chunk, "model", None) or acc.model
+    for choice in getattr(chunk, "choices", None) or []:
+        acc.text.append(getattr(getattr(choice, "delta", None), "content", None) or "")
+    usage = getattr(chunk, "usage", None)  # only with stream_options={"include_usage": True}
+    if usage is not None:
+        acc.input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+        acc.output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+
+
+class _ProviderShape:
+    def __init__(self, usage: Callable, text: Callable, feed: Callable):
+        self.usage, self.text, self.feed = usage, text, feed
+
+
+ANTHROPIC = _ProviderShape(_anthropic_usage, _anthropic_text, _anthropic_feed)
+OPENAI = _ProviderShape(_openai_usage, _openai_text, _openai_feed)
+
+
 def wrap_anthropic(client: Any) -> Any:
-    """Return a client whose ``messages.create`` calls are recorded with real token usage."""
+    """Return a client (``Anthropic`` or ``AsyncAnthropic``) whose ``messages.create`` (including
+    ``stream=True``) and ``messages.stream`` calls are recorded with real token usage."""
     return _Proxy(client, {"messages": _wrap_namespace(client.messages, "messages")})
 
 
 def wrap_openai(client: Any) -> Any:
-    """Return a client whose ``chat.completions.create`` calls are recorded with real token usage."""
+    """Return a client (``OpenAI`` or ``AsyncOpenAI``) whose ``chat.completions.create`` calls, streamed or not,
+    are recorded. Streams report usage only with ``stream_options={"include_usage": True}``; otherwise tokens
+    are estimated from the text."""
     chat = _Proxy(client.chat, {"completions": _wrap_namespace(client.chat.completions, "completions")})
     return _Proxy(client, {"chat": chat})

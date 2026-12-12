@@ -6,10 +6,13 @@ Gauge is a small Python library, CLI and self-hostable dashboard. You describe y
 your app, and it runs the cases in parallel, traces every LLM call (prompt, output, tokens, latency, cost), scores the
 results, stores them per commit and fails the pull request when quality, cost or latency regress against `main`.
 
+**Live:** [dashboard](https://gauge.hamzacodes.dev) (Docsift and Stacklight results, plus the example app's
+passing `main` run and a failing PR run) · [the failing demo PR](https://github.com/devhamza246/gauge/pull/1)
+
 ## Quickstart
 
 ```bash
-pip install gauge-eval            # or: pip install git+https://github.com/devhamza246/gauge
+pip install git+https://github.com/devhamza246/gauge   # not on PyPI yet
 cat > gauge.yml <<'EOF'
 name: my-bot
 dataset: cases.jsonl              # {"id": "1", "input": "...", "expected": "..."} per line
@@ -46,11 +49,11 @@ which reproduces it end to end.
 |---|---|
 | **Dataset** | YAML or JSONL. Each case has `id`, `input`, optional `expected`, `rubric`, `context`, `tags`. |
 | **App** | Any `def app(input) -> output`. Return `gauge.AppOutput(output, context=[...])` to expose retrieved RAG passages. |
-| **Tracing** | `@observe(model=...)`, `wrap_anthropic(client)`, `wrap_openai(client)` or `record_call(...)` capture prompt, output, tokens, latency and cost per call. |
+| **Tracing** | `@observe(model=...)`, `wrap_anthropic(client)`, `wrap_openai(client)` or `record_call(...)` capture prompt, output, tokens, latency and cost per call. The wrappers handle sync and async clients, `stream=True` and Anthropic's `messages.stream(...)`. |
 | **Scorers** | Deterministic first: `exact_match`, `contains`, `not_contains`, `regex`, `json_schema`, `field_match`, `max_length`. Then `llm_judge` (rubric) and `rag_faithfulness` (fraction of claims supported by the context). Custom: `{type: python, path: "pkg.mod:fn"}`. |
-| **Judge cassettes** | Judge replies are recorded to a JSONL cassette and replayed in CI, so judged suites are free, offline and deterministic. `gauge ci` defaults to replay. |
+| **Judge cassettes** | Judge replies are recorded to a JSONL cassette and replayed in CI, so judged suites are free, offline and deterministic. `gauge ci` defaults to replay. A changed output has no recorded reply, so its case is reported as *could not be scored* (a setup problem, with the command to re-record), not as a quality regression. |
 | **Storage** | SQLAlchemy: SQLite locally, PostgreSQL when self-hosted. One row per run, one per case with the full trace. |
-| **Gate** | `gauge ci` compares with a committed baseline file or the latest `main` run on your server. Limits (`thresholds:` in gauge.yml): pass-rate drop, new failures, cost increase, p95 latency increase, optional absolute floor. |
+| **Gate** | `gauge ci` compares with a committed baseline file or the latest `main` run on your server. Limits (`thresholds:` in gauge.yml): pass-rate drop, new failures, deleted or renamed baseline cases (`max_missing_cases`, default 0), cost increase (any cost over a $0 baseline counts), p95 latency increase (relative *and* at least `min_latency_increase_ms`, only between runs from the same environment, local or GitHub Actions), optional absolute floor. Each case has a time limit (`timeout_s`, default 120). |
 | **Dashboard** | Streamlit: pass rate, cost and p95 latency per commit, run table, failing cases with their traces. |
 
 Prices live in `gauge/pricing.py` and are overridable per suite (`pricing:` in gauge.yml, USD per million tokens).
@@ -76,13 +79,13 @@ docker compose --env-file .env up -d --build
 gauge ci --server https://your-gauge-host --token "$GAUGE_TOKEN"
 ```
 
-`POST /api/runs` needs the bearer token; reads are open unless `GAUGE_PUBLIC_READ=0`.
+`POST /api/runs` needs the bearer token. Reads need it too unless you set `GAUGE_PUBLIC_READ=1`: stored runs hold full prompts and outputs. (The Streamlit dashboard reads the database directly; put it behind your own auth if the data is private.)
 
 ## What is and is not proven here
 
 Honest status, so you can weigh the claims:
 
-- **Tested:** 23 tests cover the scorers, judge cassettes, runner, regression logic, storage, API auth and the CLI,
+- **Tested:** 54 tests, run on Linux and Windows in CI, cover the scorers, judge cassettes, runner and timeouts, tracing (streamed and async), regression logic, storage, API auth and the CLI,
   including a degrade-the-prompt run that must fail the gate.
 - **The example app uses a simulated model.** `examples/support_bot` runs a deterministic keyword "LLM" so the demo is
   free and reproducible. Its 100-case suite finishes in well under a second, so the "100 cases in under 5 minutes"
@@ -90,9 +93,11 @@ Honest status, so you can weigh the claims:
   Swap in `wrap_anthropic` / `wrap_openai` to evaluate a real model.
 - **Real data:** results from the Docsift (40 documents) and Stacklight (53 questions) eval harnesses are imported into
   the hosted dashboard with `gauge import`. They are those projects' own numbers, not re-measured by Gauge.
-- **Judge calibration is not yet measured.** [`examples/calibration`](examples/calibration) holds 20 human-labelled
-  cases and the command to run them (needs an API key). Until that has been run and committed, treat judge scores as
-  unvalidated; the target is at least 90% agreement.
+- **Judge calibration: 19 of 20 (95%) agreement with human labels** for the `rag_faithfulness` scorer with `claude-haiku-5-5`
+  (target at least 90%; [`REPORT.md`](examples/calibration/REPORT.md), recorded replies in `judge.cassette.jsonl`, re-checkable offline with
+  `gauge calibrate --judge-mode replay`). Read it narrowly: the 20 labels are short, clear-cut cases I wrote by hand (10 faithful,
+  10 not), and the one disagreement (c13) is arguable. It shows the judge handles easy cases, not that it is accurate on your data;
+  calibrate again on labels from your own domain. Reproduce with `ANTHROPIC_API_KEY=... bash scripts/calibrate.sh`.
 - **Out of scope for v0.1:** hosted SaaS, human annotation UI, distributed tracing, alerting, prompt versioning,
   support for every provider (Anthropic and OpenAI-compatible judges; Anthropic and OpenAI client wrappers).
 

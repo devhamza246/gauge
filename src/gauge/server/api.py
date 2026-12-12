@@ -1,4 +1,5 @@
-"""Ingest and query API. Writes need GAUGE_TOKEN; reads are open unless GAUGE_PUBLIC_READ=0."""
+"""Ingest and query API. Writes need GAUGE_TOKEN. Reads need it too unless GAUGE_PUBLIC_READ=1: stored runs
+contain full prompts and outputs, which may include customer data, so they are private by default."""
 from __future__ import annotations
 
 import hmac
@@ -33,7 +34,7 @@ def require_write(authorization: str | None = Header(default=None)) -> None:
 
 
 def require_read(authorization: str | None = Header(default=None)) -> None:
-    if os.environ.get("GAUGE_PUBLIC_READ", "1") != "0":
+    if os.environ.get("GAUGE_PUBLIC_READ", "0") == "1":
         return
     if not _token_ok(authorization):
         raise HTTPException(status_code=401, detail="a valid bearer token is required")

@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import threading
 import time
 from dataclasses import dataclass
@@ -40,13 +39,15 @@ def anthropic_provider(api_key: str | None = None, base_url: str = "https://api.
     def call(model: str, system: str, user: str) -> JudgeReply:
         if not key:
             raise JudgeError("ANTHROPIC_API_KEY is not set (judge mode needs it for uncached calls)")
-        response = httpx.post(
-            f"{base_url}/v1/messages",
-            headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-            json={"model": model, "max_tokens": 700, "system": system, "temperature": 0,
-                  "messages": [{"role": "user", "content": user}]},
-            timeout=60,
-        )
+        payload = {"model": model, "max_tokens": 700, "system": system, "temperature": 0,
+                   "messages": [{"role": "user", "content": user}]}
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+        response = httpx.post(f"{base_url}/v1/messages", headers=headers, json=payload, timeout=60)
+        if response.status_code == 400 and "temperature" in response.text.lower():
+            payload.pop("temperature")  # some models fix their own sampling; retry without it
+            response = httpx.post(f"{base_url}/v1/messages", headers=headers, json=payload, timeout=60)
+        if response.status_code == 401:
+            raise JudgeError("the Anthropic API rejected the key (401): check ANTHROPIC_API_KEY")
         if response.status_code >= 400:
             raise JudgeError(f"judge provider returned {response.status_code}: {response.text[:200]}")
         body = response.json()
@@ -135,19 +136,32 @@ class Judge:
             record = {"key": key, "model": model, "text": reply.text,
                       "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens}
             with self._lock:
+                replacing = key in self._cache  # live mode re-asks, or two threads missed the same key
                 self._cache[key] = record
                 self.cassette.parent.mkdir(parents=True, exist_ok=True)
-                with self.cassette.open("a", encoding="utf-8") as handle:
-                    handle.write(json.dumps(record) + "\n")
+                if replacing:  # rewrite so the cassette keeps one entry per key
+                    self.cassette.write_text("".join(json.dumps(e) + "\n" for e in self._cache.values()),
+                                             encoding="utf-8")
+                else:
+                    with self.cassette.open("a", encoding="utf-8") as handle:
+                        handle.write(json.dumps(record) + "\n")
         return reply.text
 
 
 def parse_json_reply(text: str) -> dict[str, Any]:
-    """Extract the first JSON object from a judge reply (tolerates prose or code fences around it)."""
-    match = re.search(r"\{.*\}", text, flags=re.DOTALL)
-    if not match:
+    """Extract the first JSON object from a judge reply (tolerates prose, code fences or stray braces around it)."""
+    decoder = json.JSONDecoder()
+    position = text.find("{")
+    saw_brace = position != -1
+    while position != -1:
+        try:
+            value, _ = decoder.raw_decode(text, position)
+        except json.JSONDecodeError:
+            pass
+        else:
+            if isinstance(value, dict):
+                return value
+        position = text.find("{", position + 1)
+    if not saw_brace:
         raise JudgeError(f"judge reply contained no JSON object: {text[:120]!r}")
-    try:
-        return json.loads(match.group(0))
-    except json.JSONDecodeError as exc:
-        raise JudgeError(f"judge reply was not valid JSON: {exc.msg}") from exc
+    raise JudgeError(f"judge reply contained no valid JSON object: {text[:120]!r}")
