@@ -14,7 +14,7 @@ CONFIG = Path(__file__).resolve().parents[1] / "examples" / "calibration" / "gau
 
 
 def test_label_file_is_well_formed():
-    rows = [json.loads(line) for line in LABELS.read_text().splitlines() if line.strip()]
+    rows = [json.loads(line) for line in LABELS.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(rows) == 20
     assert len({r["id"] for r in rows}) == 20
     assert sum(r["human_pass"] for r in rows) == 10  # balanced: 10 faithful, 10 unfaithful
@@ -23,7 +23,7 @@ def test_label_file_is_well_formed():
 
 def oracle_judge() -> Judge:
     """A judge that knows the human labels (to test the plumbing, not to claim any accuracy)."""
-    truth = {json.loads(l)["output"]: json.loads(l)["human_pass"] for l in LABELS.read_text().splitlines() if l.strip()}
+    truth = {json.loads(l)["output"]: json.loads(l)["human_pass"] for l in LABELS.read_text(encoding="utf-8").splitlines() if l.strip()}
 
     def provider(model, system, user):
         answer = user.split("Answer to check:\n", 1)[1]
@@ -51,7 +51,7 @@ def test_calibrate_computes_agreement_and_report():
 def test_cli_calibrate_without_key_is_a_clean_error(monkeypatch, tmp_path, capsys):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     cfg = tmp_path / "gauge.yml"
-    cfg.write_text(CONFIG.read_text().replace("../support_bot/dataset.jsonl", str(CONFIG.parent.parent / "support_bot" / "dataset.jsonl")))
+    cfg.write_text(CONFIG.read_text(encoding="utf-8").replace("../support_bot/dataset.jsonl", str(CONFIG.parent.parent / "support_bot" / "dataset.jsonl")))
     code = main(["calibrate", "-c", str(cfg), "--labels", str(LABELS), "--judge-mode", "live"])
     assert code == 2
     assert "ANTHROPIC_API_KEY is not set" in capsys.readouterr().err

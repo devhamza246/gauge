@@ -10,32 +10,55 @@ from .models import CaseResult, RunResult, Thresholds
 class Verdict:
     passed: bool
     reasons: list[str] = field(default_factory=list)       # why it failed
+    notes: list[str] = field(default_factory=list)         # checks that were skipped, and why
     new_failures: list[CaseResult] = field(default_factory=list)
+    unscored: list[CaseResult] = field(default_factory=list)  # could not be scored: a setup problem
     fixed: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)       # baseline cases absent from this run
     baseline: RunResult | None = None
+
+
+def _scored_pass_rate(run: RunResult) -> float | None:
+    """Pass rate over the cases that could be scored, so a setup problem is not also read as a quality drop.
+    None when no case could be scored."""
+    if not run.cases:
+        return run.summary.pass_rate
+    scored = [c for c in run.cases if c.error_kind != "scorer"]
+    return (sum(c.passed for c in scored) / len(scored)) if scored else None
 
 
 def compare(current: RunResult, baseline: RunResult | None, thresholds: Thresholds | None = None) -> Verdict:
     t = thresholds or current.thresholds
     verdict = Verdict(passed=True, baseline=baseline)
     cs = current.summary
-    if t.min_pass_rate is not None and cs.pass_rate < t.min_pass_rate:
-        verdict.reasons.append(f"pass rate {cs.pass_rate:.1%} is below the required minimum {t.min_pass_rate:.1%}")
+    verdict.unscored = [c for c in current.cases if c.error_kind == "scorer"]
+    if verdict.unscored:
+        replay_miss = any("no recorded judge response" in (c.error or "") for c in verdict.unscored)
+        verdict.reasons.append(
+            f"{len(verdict.unscored)} case(s) could not be scored, so their quality is unknown"
+            + ("; the judge cassette has no reply for their new output: re-record it with "
+               "`gauge baseline --judge-mode auto` (needs an API key) and commit the cassette" if replay_miss else "")
+            + ". This is a setup problem, not a measured quality drop")
+    current_rate = _scored_pass_rate(current)
+    if t.min_pass_rate is not None and current_rate is not None and current_rate < t.min_pass_rate:
+        verdict.reasons.append(f"pass rate {current_rate:.1%} is below the required minimum {t.min_pass_rate:.1%}")
     if baseline is None:
         verdict.passed = not verdict.reasons
         return verdict
 
     bs = baseline.summary
-    drop = bs.pass_rate - cs.pass_rate
+    drop = bs.pass_rate - current_rate if current_rate is not None else 0.0
     if drop > t.max_pass_rate_drop + 1e-9:
         verdict.reasons.append(
-            f"pass rate fell {drop * 100:.1f} points ({bs.pass_rate:.1%} to {cs.pass_rate:.1%}); "
-            f"limit is {t.max_pass_rate_drop * 100:.1f}")
+            f"pass rate fell {drop * 100:.1f} points ({bs.pass_rate:.1%} to {current_rate:.1%}"
+            + (", unscored cases excluded" if verdict.unscored else "")
+            + f"); limit is {t.max_pass_rate_drop * 100:.1f}")
     base_by_id = {c.case_id: c for c in baseline.cases}
     cur_by_id = {c.case_id: c for c in current.cases}
     for case_id, case in cur_by_id.items():
         before = base_by_id.get(case_id)
+        if case.error_kind == "scorer":
+            continue
         if before and before.passed and not case.passed:
             verdict.new_failures.append(case)
         elif before and not before.passed and case.passed:
@@ -44,16 +67,37 @@ def compare(current: RunResult, baseline: RunResult | None, thresholds: Threshol
     if len(verdict.new_failures) > t.max_new_failures:
         verdict.reasons.append(
             f"{len(verdict.new_failures)} case(s) that passed on the baseline now fail; limit is {t.max_new_failures}")
-    if bs.cost_usd > 0 and (cs.cost_usd - bs.cost_usd) / bs.cost_usd > t.max_cost_increase + 1e-9:
+    if len(verdict.missing) > t.max_missing_cases:
         verdict.reasons.append(
-            f"cost rose {(cs.cost_usd - bs.cost_usd) / bs.cost_usd:.0%} "
+            f"{len(verdict.missing)} baseline case(s) are missing from this run (deleted or renamed); "
+            f"limit is {t.max_missing_cases}. If that is intended, regenerate the baseline in the same change")
+    cost_delta = cs.cost_usd - bs.cost_usd
+    if bs.cost_usd > 0 and cost_delta / bs.cost_usd > t.max_cost_increase + 1e-9:
+        verdict.reasons.append(
+            f"cost rose {cost_delta / bs.cost_usd:.0%} "
             f"(${bs.cost_usd:.4f} to ${cs.cost_usd:.4f}); limit is {t.max_cost_increase:.0%}")
-    if bs.latency_p95_ms > 0 and (cs.latency_p95_ms - bs.latency_p95_ms) / bs.latency_p95_ms > t.max_latency_increase + 1e-9:
+    elif bs.cost_usd <= 0 and cs.cost_usd > 1e-9:
         verdict.reasons.append(
-            f"p95 latency rose {(cs.latency_p95_ms - bs.latency_p95_ms) / bs.latency_p95_ms:.0%} "
-            f"({bs.latency_p95_ms:.0f} ms to {cs.latency_p95_ms:.0f} ms); limit is {t.max_latency_increase:.0%}")
+            f"cost rose from $0 to ${cs.cost_usd:.4f}: the baseline had no cost, so any cost exceeds the "
+            f"{t.max_cost_increase:.0%} limit. If the new cost is expected, regenerate the baseline")
+    if baseline.environment and current.environment and baseline.environment != current.environment:
+        verdict.notes.append(
+            f"latency not compared: the baseline was recorded on `{baseline.environment}` and this run on "
+            f"`{current.environment}`. Regenerate the baseline there to gate latency")
+    elif bs.latency_p95_ms > 0:
+        rise_ms = cs.latency_p95_ms - bs.latency_p95_ms
+        if rise_ms / bs.latency_p95_ms > t.max_latency_increase + 1e-9 and rise_ms >= t.min_latency_increase_ms:
+            verdict.reasons.append(
+                f"p95 latency rose {rise_ms / bs.latency_p95_ms:.0%} "
+                f"({bs.latency_p95_ms:.0f} ms to {cs.latency_p95_ms:.0f} ms); limit is {t.max_latency_increase:.0%} "
+                f"and at least {t.min_latency_increase_ms:.0f} ms")
     verdict.passed = not verdict.reasons
     return verdict
+
+
+def report_marker(suite: str) -> str:
+    """First line of every report: lets the GitHub Action find and update its own PR comment for this suite."""
+    return f"<!-- gauge-report:{suite.replace('-->', '')} -->"
 
 
 def _clip(value: object, n: int = 400) -> str:
@@ -66,7 +110,7 @@ def render_markdown(current: RunResult, verdict: Verdict, max_cases: int = 10) -
     cs = current.summary
     status = "PASSED" if verdict.passed else "REGRESSION DETECTED"
     icon = "✅" if verdict.passed else "❌"
-    lines = [f"## {icon} Gauge: {current.suite}: {status}", ""]
+    lines = [report_marker(current.suite), f"## {icon} Gauge: {current.suite}: {status}", ""]
     lines.append("| | This run | Baseline |")
     lines.append("|---|---|---|")
     b = verdict.baseline.summary if verdict.baseline else None
@@ -86,7 +130,17 @@ def render_markdown(current: RunResult, verdict: Verdict, max_cases: int = 10) -
     if verdict.reasons:
         lines.append("\n**Why it failed**")
         lines.extend(f"- {r}" for r in verdict.reasons)
-    failing = verdict.new_failures or ([c for c in current.cases if not c.passed] if verdict.baseline is None else [])
+    if verdict.notes:
+        lines.append("")
+        lines.extend(f"_Note: {n}._" for n in verdict.notes)
+    if verdict.unscored:
+        lines.append(f"\n**Cases that could not be scored** ({len(verdict.unscored)}; setup problem, not a quality result)")
+        for case in verdict.unscored[:max_cases]:
+            lines.append(f"- `{case.case_id}`: {_clip(case.error, 240)}")
+        if len(verdict.unscored) > max_cases:
+            lines.append(f"- …and {len(verdict.unscored) - max_cases} more.")
+    failing = verdict.new_failures or ([c for c in current.cases if not c.passed and c.error_kind != "scorer"]
+                                       if verdict.baseline is None else [])
     if failing:
         title = "Cases that passed on the baseline and now fail" if verdict.new_failures else "Failing cases"
         lines.append(f"\n**{title}** ({len(failing)})")

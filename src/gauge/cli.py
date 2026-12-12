@@ -180,6 +180,16 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _safe_stdout() -> None:
+    """Reports contain emoji; a Windows console or pipe using a legacy code page cannot encode them. Replace
+    what cannot be encoded instead of crashing the command."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gauge", description="Regression-test, trace and cost-track LLM apps.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -241,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_serve)
 
     args = parser.parse_args(argv)
+    _safe_stdout()
     try:
         return args.fn(args)
     except (DatasetError, JudgeError, ValueError, KeyError) as exc:

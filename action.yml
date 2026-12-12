@@ -38,8 +38,11 @@ runs:
         python-version: ${{ inputs.python-version }}
     - name: Install Gauge
       shell: bash
+      env:
+        EXTRA_REQUIREMENTS: ${{ inputs.extra-requirements }}
       run: |
-        python -m pip install --quiet "${{ github.action_path }}" ${{ inputs.extra-requirements }}
+        # word-splitting is intended: the input is a space separated list of requirements
+        python -m pip install --quiet "$GITHUB_ACTION_PATH" $EXTRA_REQUIREMENTS
     - name: Run the eval and compare with the baseline
       id: gauge
       shell: bash
@@ -47,9 +50,11 @@ runs:
       env:
         GAUGE_SERVER: ${{ inputs.server }}
         GAUGE_TOKEN: ${{ inputs.token }}
+        GAUGE_CONFIG: ${{ inputs.config }}
+        GAUGE_BASELINE: ${{ inputs.baseline }}
       run: |
         set +e
-        gauge ci -c "${{ inputs.config }}" --baseline "${{ inputs.baseline }}" --md "$RUNNER_TEMP/gauge-report.md"
+        gauge ci -c "$GAUGE_CONFIG" --baseline "$GAUGE_BASELINE" --md "$RUNNER_TEMP/gauge-report.md"
         echo "exit_code=$?" >> "$GITHUB_OUTPUT"
         exit 0
     - name: Comment on the pull request
@@ -57,10 +62,24 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
       run: |
-        gh pr comment "${{ github.event.pull_request.number }}" --body-file "$RUNNER_TEMP/gauge-report.md" --edit-last 2>/dev/null \
-          || gh pr comment "${{ github.event.pull_request.number }}" --body-file "$RUNNER_TEMP/gauge-report.md" \
-          || echo "could not post the PR comment (missing pull-requests: write?)"
+        report="$RUNNER_TEMP/gauge-report.md"
+        if [ ! -s "$report" ]; then echo "no report to post (gauge ci failed before writing one)"; exit 0; fi
+        # The report's first line is a hidden marker naming the suite, so each suite updates only its own
+        # comment (never another bot comment, nor another suite's report).
+        marker="$(head -n 1 "$report")"
+        comment_id="$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
+          --jq '.[] | [(.id | tostring), (.body | split("\n") | .[0])] | @tsv' 2>/dev/null \
+          | awk -F '\t' -v m="$marker" '$2 == m { id = $1 } END { print id }')"
+        if [ -n "$comment_id" ]; then
+          gh api -X PATCH "repos/$REPO/issues/comments/$comment_id" -F "body=@$report" > /dev/null \
+            || echo "could not update the PR comment (missing pull-requests: write?)"
+        else
+          gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$report" \
+            || echo "could not post the PR comment (missing pull-requests: write?)"
+        fi
     - name: Fail on regression
       if: ${{ steps.gauge.outputs.exit_code != '0' }}
       shell: bash

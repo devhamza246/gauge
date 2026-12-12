@@ -7,6 +7,7 @@ import math
 import os
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -44,6 +45,10 @@ def percentile(values: list[float], pct: float) -> float:
     return ordered[rank]
 
 
+def environment() -> str:
+    return "github-actions" if os.environ.get("GITHUB_ACTIONS") == "true" else "local"
+
+
 def git_info() -> dict[str, str | None]:
     def run(*args: str) -> str | None:
         try:
@@ -72,24 +77,56 @@ def _score_case(case: Case, output: Any, suite_scorers: list[ScorerSpec], judge:
     return results
 
 
+class AppTimeout(TimeoutError):
+    pass
+
+
+def _call_app(app: Callable[[Any], Any], value: Any, timeout_s: float) -> Any:
+    """Call the app with a time limit. Python cannot kill a thread, so a hung call is left running in a
+    daemon thread (it cannot keep the process alive) and the case fails with a timeout."""
+    if not timeout_s or timeout_s <= 0:
+        return app(value)
+    box: dict[str, Any] = {}
+    ctx = contextvars.copy_context()  # so LLM calls made by the app are still captured for this case
+
+    def target() -> None:
+        try:
+            box["value"] = ctx.run(app, value)
+        except BaseException as exc:  # re-raised in the caller's thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=target, name="gauge-app", daemon=True)
+    worker.start()
+    worker.join(timeout_s)
+    if worker.is_alive():
+        raise AppTimeout(f"the app did not return within {timeout_s:g}s (timeout_s in gauge.yml)")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
 def run_case(case: Case, app: Callable[[Any], Any], suite: Suite, judge: Judge | None) -> CaseResult:
     result = CaseResult(case_id=case.id, tags=case.tags, input=case.input, expected=case.expected)
     start = time.perf_counter()
     with capture() as calls:
         try:
-            raw = app(case.input)
+            raw = _call_app(app, case.input, suite.timeout_s)
+        except Exception as exc:  # the app failed or timed out: a failed case, never a crashed run
+            result.latency_ms = (time.perf_counter() - start) * 1000
+            result.error = f"{type(exc).__name__}: {exc}"[:500]
+            result.error_kind = "app"
+        else:
             result.latency_ms = (time.perf_counter() - start) * 1000
             retrieved = None
             if isinstance(raw, AppOutput):
                 retrieved, raw = raw.context, raw.output
             result.output = raw
-            app_calls = [c for c in calls if c.purpose == "app"]
-            result.scores = _score_case(case, raw, suite.scorers, judge, retrieved)
-        except Exception as exc:  # the app or a scorer failed: that is a failed case, never a crashed run
-            if result.latency_ms == 0.0:
-                result.latency_ms = (time.perf_counter() - start) * 1000
-            result.error = f"{type(exc).__name__}: {exc}"[:500]
-    result.calls = list(calls)
+            try:
+                result.scores = _score_case(case, raw, suite.scorers, judge, retrieved)
+            except Exception as exc:  # could not score (e.g. no recorded judge reply): a setup problem
+                result.error = f"{type(exc).__name__}: {exc}"[:500]
+                result.error_kind = "scorer"
+        result.calls = list(calls)
     app_calls = [c for c in result.calls if c.purpose == "app"]
     result.cost_usd = sum(c.cost_usd for c in app_calls)
     result.input_tokens = sum(c.input_tokens for c in app_calls)
@@ -142,5 +179,5 @@ def run_suite(config_path: str | Path, *, only_tags: list[str] | None = None, li
     info = git_info()
     return RunResult(
         suite=suite.name, commit=info["commit"], branch=info["branch"], pr=info["pr"], message=info["message"],
-        started_at=started.isoformat(), summary=summarize(results, duration), thresholds=suite.thresholds,
-        cases=results)
+        started_at=started.isoformat(), environment=environment(), summary=summarize(results, duration),
+        thresholds=suite.thresholds, cases=results)

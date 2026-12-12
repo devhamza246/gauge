@@ -28,7 +28,7 @@ services:
     environment:
       GAUGE_DB: postgresql://gauge:${POSTGRES_PASSWORD}@postgres:5432/gauge
       GAUGE_TOKEN: ${GAUGE_TOKEN:?set GAUGE_TOKEN in .env}
-      GAUGE_PUBLIC_READ: ${GAUGE_PUBLIC_READ:-1}
+      GAUGE_PUBLIC_READ: ${GAUGE_PUBLIC_READ:-0}
     depends_on:
       postgres:
         condition: service_healthy

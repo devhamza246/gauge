@@ -39,8 +39,10 @@ class Thresholds(BaseModel):
     """Regression limits applied by ``gauge compare`` / ``gauge ci``."""
     max_pass_rate_drop: float = 0.02      # absolute, 0.02 = 2 points
     max_new_failures: int = 0             # cases that passed on baseline and fail now
-    max_cost_increase: float = 0.25       # relative to baseline total cost
-    max_latency_increase: float = 0.50    # relative to baseline p95
+    max_missing_cases: int = 0            # baseline cases absent from this run (deleted or renamed)
+    max_cost_increase: float = 0.25       # relative to baseline total cost; from $0, any cost counts
+    max_latency_increase: float = 0.50    # relative to baseline p95 ...
+    min_latency_increase_ms: float = 100.0  # ... and only when p95 also rose by at least this many ms
     min_pass_rate: float | None = None    # absolute floor, optional
 
 
@@ -51,7 +53,7 @@ class Suite(BaseModel):
     app: str                              # "package.module:function"
     scorers: list[ScorerSpec] = Field(default_factory=lambda: [ScorerSpec(type="exact_match")])
     concurrency: int = 8
-    timeout_s: float = 120.0
+    timeout_s: float = 120.0              # per case: how long the app may take before the case fails
     thresholds: Thresholds = Field(default_factory=Thresholds)
     pricing: dict[str, dict[str, float]] = Field(default_factory=dict)  # model -> {input, output} $/1M tokens
     judge: dict[str, Any] = Field(default_factory=dict)                 # provider/model/mode/cassette
@@ -88,10 +90,13 @@ class CaseResult(BaseModel):
     scores: list[ScoreResult] = Field(default_factory=list)
     calls: list[LLMCall] = Field(default_factory=list)
     latency_ms: float = 0.0
-    cost_usd: float = 0.0          # app + judge
+    cost_usd: float = 0.0          # app calls only; judge cost is summed in RunSummary.judge_cost_usd
     input_tokens: int = 0
     output_tokens: int = 0
     error: str | None = None
+    # "app": the app raised or timed out (a real failure). "scorer": the output could not be scored, e.g.
+    # the judge cassette has no recorded reply; a setup problem, reported apart from quality regressions.
+    error_kind: str | None = None
 
 
 class RunSummary(BaseModel):
@@ -117,6 +122,9 @@ class RunResult(BaseModel):
     message: str | None = None
     started_at: str | None = None
     source: str = "gauge"
+    # Where the run happened ("github-actions" or "local"). Latency is only compared between runs from the
+    # same environment; None (unknown, e.g. a run read back from the server) is compared as before.
+    environment: str | None = None
     summary: RunSummary = Field(default_factory=RunSummary)
     thresholds: Thresholds = Field(default_factory=Thresholds)
     cases: list[CaseResult] = Field(default_factory=list)

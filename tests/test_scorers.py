@@ -102,3 +102,25 @@ def test_judge_cassette_replay(tmp_path):
     assert "pass" in replay.ask("s", "u")
     with pytest.raises(JudgeError):
         replay.ask("s", "different input")
+
+
+def test_live_mode_keeps_one_cassette_entry_per_input(tmp_path):
+    replies = iter(['{"pass": false}', '{"pass": true}'])
+    cassette = tmp_path / "c.jsonl"
+    judge = Judge(provider=lambda m, s, u: JudgeReply(next(replies)), mode="live", cassette=cassette)
+    judge.ask("s", "u")
+    judge.ask("s", "u")                                   # live mode asks again and replaces the entry
+    Judge(provider=lambda m, s, u: JudgeReply('{"pass": true}'), mode="live", cassette=cassette).ask("s", "other")
+    lines = cassette.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and json.loads(lines[0])["text"] == '{"pass": true}'
+    assert Judge(mode="replay", cassette=cassette).ask("s", "u") == '{"pass": true}'
+
+
+def test_parse_json_reply_tolerates_stray_braces_and_several_objects():
+    from gauge.judge import parse_json_reply
+    assert parse_json_reply('Using {rubric}: {"pass": true, "score": 1} -- done }') == {"pass": True, "score": 1}
+    assert parse_json_reply('```json\n{"a": {"b": 1}}\n```\nAlso {"c": 2}') == {"a": {"b": 1}}
+    with pytest.raises(JudgeError, match="no JSON object"):
+        parse_json_reply("no braces here")
+    with pytest.raises(JudgeError, match="no valid JSON object"):
+        parse_json_reply("{not json} {still: not}")

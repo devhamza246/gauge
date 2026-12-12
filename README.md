@@ -49,11 +49,11 @@ which reproduces it end to end.
 |---|---|
 | **Dataset** | YAML or JSONL. Each case has `id`, `input`, optional `expected`, `rubric`, `context`, `tags`. |
 | **App** | Any `def app(input) -> output`. Return `gauge.AppOutput(output, context=[...])` to expose retrieved RAG passages. |
-| **Tracing** | `@observe(model=...)`, `wrap_anthropic(client)`, `wrap_openai(client)` or `record_call(...)` capture prompt, output, tokens, latency and cost per call. |
+| **Tracing** | `@observe(model=...)`, `wrap_anthropic(client)`, `wrap_openai(client)` or `record_call(...)` capture prompt, output, tokens, latency and cost per call. The wrappers handle sync and async clients, `stream=True` and Anthropic's `messages.stream(...)`. |
 | **Scorers** | Deterministic first: `exact_match`, `contains`, `not_contains`, `regex`, `json_schema`, `field_match`, `max_length`. Then `llm_judge` (rubric) and `rag_faithfulness` (fraction of claims supported by the context). Custom: `{type: python, path: "pkg.mod:fn"}`. |
-| **Judge cassettes** | Judge replies are recorded to a JSONL cassette and replayed in CI, so judged suites are free, offline and deterministic. `gauge ci` defaults to replay. |
+| **Judge cassettes** | Judge replies are recorded to a JSONL cassette and replayed in CI, so judged suites are free, offline and deterministic. `gauge ci` defaults to replay. A changed output has no recorded reply, so its case is reported as *could not be scored* (a setup problem, with the command to re-record), not as a quality regression. |
 | **Storage** | SQLAlchemy: SQLite locally, PostgreSQL when self-hosted. One row per run, one per case with the full trace. |
-| **Gate** | `gauge ci` compares with a committed baseline file or the latest `main` run on your server. Limits (`thresholds:` in gauge.yml): pass-rate drop, new failures, cost increase, p95 latency increase, optional absolute floor. |
+| **Gate** | `gauge ci` compares with a committed baseline file or the latest `main` run on your server. Limits (`thresholds:` in gauge.yml): pass-rate drop, new failures, deleted or renamed baseline cases (`max_missing_cases`, default 0), cost increase (any cost over a $0 baseline counts), p95 latency increase (relative *and* at least `min_latency_increase_ms`, only between runs from the same environment, local or GitHub Actions), optional absolute floor. Each case has a time limit (`timeout_s`, default 120). |
 | **Dashboard** | Streamlit: pass rate, cost and p95 latency per commit, run table, failing cases with their traces. |
 
 Prices live in `gauge/pricing.py` and are overridable per suite (`pricing:` in gauge.yml, USD per million tokens).
@@ -79,13 +79,13 @@ docker compose --env-file .env up -d --build
 gauge ci --server https://your-gauge-host --token "$GAUGE_TOKEN"
 ```
 
-`POST /api/runs` needs the bearer token; reads are open unless `GAUGE_PUBLIC_READ=0`.
+`POST /api/runs` needs the bearer token. Reads need it too unless you set `GAUGE_PUBLIC_READ=1`: stored runs hold full prompts and outputs. (The Streamlit dashboard reads the database directly; put it behind your own auth if the data is private.)
 
 ## What is and is not proven here
 
 Honest status, so you can weigh the claims:
 
-- **Tested:** 23 tests cover the scorers, judge cassettes, runner, regression logic, storage, API auth and the CLI,
+- **Tested:** 54 tests, run on Linux and Windows in CI, cover the scorers, judge cassettes, runner and timeouts, tracing (streamed and async), regression logic, storage, API auth and the CLI,
   including a degrade-the-prompt run that must fail the gate.
 - **The example app uses a simulated model.** `examples/support_bot` runs a deterministic keyword "LLM" so the demo is
   free and reproducible. Its 100-case suite finishes in well under a second, so the "100 cases in under 5 minutes"
