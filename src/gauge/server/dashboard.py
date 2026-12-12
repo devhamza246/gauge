@@ -6,6 +6,7 @@ import os
 import pandas as pd
 import streamlit as st
 
+from gauge.server.live_ui import live_section
 from gauge.server.tour import run_tour, tour_button
 from gauge.store import Store
 
@@ -43,7 +44,8 @@ if not suites:
 
 with st.sidebar:
     tour_button()
-    suite = st.selectbox("Suite", suites)
+    # Land on the real-model suite when there is one: it is the one with the live "run it yourself" panel.
+    suite = st.selectbox("Suite", suites, index=suites.index("support-bot-live") if "support-bot-live" in suites else 0)
     rows_all = store.list_runs(suite=suite, limit=300)
     branches = sorted({r.branch or "(none)" for r in rows_all})
     branch = st.selectbox("Branch", ["(all)"] + branches, index=(["(all)"] + branches).index("main") if "main" in branches else 0)
@@ -79,6 +81,8 @@ mid.bar_chart(chart_df["cost ($)"])
 right.subheader("Latency p95 (ms)")
 right.line_chart(chart_df["p95 (ms)"])
 
+live_section(suite)
+
 st.subheader("Runs")
 st.dataframe(df.drop(columns=["run #", "id"]).sort_values("when", ascending=False), use_container_width=True, hide_index=True)
 
@@ -109,6 +113,9 @@ run_tour("gauge", [
      "body": "Pass rate, cases passed, cost per run and slowest-response time, each compared with the previous run."},
     {"sel": '[data-testid="stVegaLiteChart"]', "title": "Trends across runs",
      "body": "Did quality drop, or cost and latency creep up, after a change? Each point is one run, oldest to newest."},
+    {"sel": ".st-key-live_run", "title": "Run it yourself",
+     "body": "On the real-model suite you can run the 20 tickets live right now. Use the free shared allowance, or paste your own "
+     "Anthropic key: it is used for that run only and never stored. Your run is shown only to you."},
     {"sel": '[data-testid="stDataFrame"]', "title": "Every run",
      "body": "The commit, branch, pass rate and cost of each run. A pull request can be blocked automatically when the pass rate falls."},
     {"sel": '[data-testid="stSelectbox"]', "title": "Inspect a failure",

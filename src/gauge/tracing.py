@@ -112,20 +112,20 @@ class _Reservation:
     """A worst-case cost held against a SpendCap until the call's real cost is known."""
 
     def __init__(self, cap: "SpendCap | None", kwargs: dict[str, Any]):
-        self.cap, self.amount, self.open = cap, 0.0, cap is not None
+        self.cap, self.ticket, self.open = cap, "", cap is not None
         if cap is None:
             return
         model = kwargs.get("model", "unknown")
         max_tokens = kwargs.get("max_tokens") or kwargs.get("max_completion_tokens")
         if not max_tokens:
             raise BudgetExceeded("a capped call must set max_tokens, so its worst-case cost is known")
-        self.amount = cap.reserve(worst_case_cost(model, _prompt_of(kwargs), max_tokens))
+        self.ticket = cap.reserve(worst_case_cost(model, _prompt_of(kwargs), max_tokens))
 
     def settle(self, actual: float | None) -> None:
         """Replace the reservation with the real cost. Unknown (failed call): keep the worst case."""
         if self.open:
             self.open = False
-            self.cap.settle(self.amount, self.amount if actual is None else actual)
+            self.cap.settle(self.ticket, actual)
 
 
 class _Accumulator:

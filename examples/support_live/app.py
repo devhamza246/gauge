@@ -7,6 +7,8 @@ over the cap is refused before it is sent. Configure with environment variables:
     GAUGE_LIVE_DAILY_CAP_USD    hard daily cap in USD (default 0.01)
     GAUGE_LIVE_LEDGER           where the day's spend is kept (default live-spend.json)
 """
+import contextlib
+import contextvars
 import json
 import os
 import threading
@@ -29,6 +31,7 @@ SCHEMA = {
 
 _lock = threading.Lock()
 _client = None
+_override: contextvars.ContextVar = contextvars.ContextVar("support_live_client", default=None)
 
 
 def make_client():
@@ -39,8 +42,22 @@ def make_client():
     return wrap_anthropic(anthropic.Anthropic(max_retries=2, timeout=30.0), cap=cap)
 
 
+@contextlib.contextmanager
+def use_client(replacement):
+    """Use ``replacement`` for every call made inside the block (and in threads that copy the context, as
+    the runner's do). The dashboard uses this to run the suite with a visitor's own key."""
+    token = _override.set(replacement)
+    try:
+        yield
+    finally:
+        _override.reset(token)
+
+
 def client():
-    """One client (and so one spend ledger) per process, shared by the runner's threads."""
+    """The client for this call: a ``use_client`` override, else one per process (and so one spend ledger)."""
+    override = _override.get()
+    if override is not None:
+        return override
     global _client
     with _lock:
         if _client is None:

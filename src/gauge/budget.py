@@ -3,19 +3,32 @@
 ``wrap_anthropic(client, cap=SpendCap(0.02, ledger="spend.json"))`` checks every call *before* it is sent:
 it reserves the call's worst-case cost (``max_tokens`` of output plus a generous estimate of the input) and
 refuses the call with ``BudgetExceeded`` if that could take the day's spend over the cap. When the response
-arrives, the reservation is replaced by the real cost. Spend is kept per UTC day in a small JSON ledger, so
-restarting the process does not reset it. One process should use a ledger at a time.
+arrives, the reservation is replaced by the real cost.
+
+The ledger is a small JSON file holding spend per UTC day and the reservations in flight. Every read and
+write happens under an exclusive file lock, so several processes (say, a scheduler and a web dashboard) can
+share one ledger and one cap; a restart does not reset it. A reservation left behind by a crashed process
+expires after ``inflight_ttl_s`` and stops counting.
 """
 from __future__ import annotations
 
 import json
 import os
 import threading
+import time
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .pricing import cost_usd, price_for
+
+try:  # POSIX
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+    import msvcrt
 
 # Input estimate: one token per 3 characters overestimates real tokenisation for ordinary text, plus fixed
 # overhead for message framing, so the reservation is an upper bound for normal prompts.
@@ -40,80 +53,116 @@ def worst_case_cost(model: str, prompt: Any, max_tokens: int) -> float:
     return cost_usd(model, input_tokens, int(max_tokens))
 
 
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as handle:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        else:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            else:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 class SpendCap:
-    def __init__(self, daily_usd: float, ledger: str | Path | None = None):
+    def __init__(self, daily_usd: float, ledger: str | Path | None = None, inflight_ttl_s: float = 600.0):
         if daily_usd < 0:
             raise ValueError("daily_usd must be >= 0")
         self.daily_usd = float(daily_usd)
         self.ledger = Path(ledger) if ledger else None
+        self.inflight_ttl_s = inflight_ttl_s
         self._lock = threading.Lock()
-        self._day = _today()
-        self._spent = 0.0       # settled spend today
-        self._reserved = 0.0    # calls in flight
-        self._extra: dict[str, Any] = {}
-        self._load()
+        self._memory: dict[str, Any] = {}  # the state when there is no ledger file
 
-    # -- ledger -------------------------------------------------------------------------------------
-    def _load(self) -> None:
-        if not self.ledger or not self.ledger.is_file():
-            return
-        data = json.loads(self.ledger.read_text(encoding="utf-8") or "{}")
-        self._spent = float(data.get("spend", {}).get(self._day, 0.0))
-        self._extra = {k: v for k, v in data.items() if k != "spend"}
+    # -- state --------------------------------------------------------------------------------------
+    @contextmanager
+    def _state(self, write: bool = True) -> Iterator[dict[str, Any]]:
+        with self._lock:
+            if self.ledger is None:
+                self._prune(self._memory)
+                yield self._memory
+                return
+            with _file_lock(self.ledger.with_name(self.ledger.name + ".lock")):
+                text = self.ledger.read_text(encoding="utf-8") if self.ledger.is_file() else ""
+                data = json.loads(text) if text.strip() else {}
+                self._prune(data)
+                yield data
+                if write:
+                    tmp = self.ledger.with_name(self.ledger.name + ".tmp")
+                    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+                    os.replace(tmp, self.ledger)
 
-    def _save(self) -> None:
-        if not self.ledger:
-            return
-        self.ledger.parent.mkdir(parents=True, exist_ok=True)
-        data = json.loads(self.ledger.read_text(encoding="utf-8") or "{}") if self.ledger.is_file() else {}
-        spend = {d: v for d, v in data.get("spend", {}).items() if d >= self._day[:8] + "01"}  # keep this month
-        spend[self._day] = round(self._spent, 8)
-        data.update(self._extra)
-        data["spend"] = spend
-        tmp = self.ledger.with_suffix(self.ledger.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.ledger)
-
-    def _roll_day(self) -> None:
+    def _prune(self, data: dict[str, Any]) -> None:
         today = _today()
-        if today != self._day:
-            self._day, self._spent = today, 0.0
+        month = today[:8] + "01"
+        data["spend"] = {d: v for d, v in data.get("spend", {}).items() if d >= month}
+        now = time.time()
+        data["inflight"] = {k: v for k, v in data.get("inflight", {}).items()
+                            if now - v.get("at", 0) < self.inflight_ttl_s}
+        data["uses"] = {today: data.get("uses", {}).get(today, {})}
+
+    @staticmethod
+    def _committed(data: dict[str, Any]) -> tuple[float, float]:
+        spent = float(data["spend"].get(_today(), 0.0))
+        inflight = sum(float(v["usd"]) for v in data["inflight"].values())
+        return spent, inflight
 
     # -- public -------------------------------------------------------------------------------------
     @property
     def spent_today(self) -> float:
-        with self._lock:
-            self._roll_day()
-            return self._spent
+        with self._state(write=False) as data:
+            return self._committed(data)[0]
 
     @property
     def remaining(self) -> float:
-        with self._lock:
-            self._roll_day()
-            return max(0.0, self.daily_usd - self._spent - self._reserved)
+        with self._state(write=False) as data:
+            spent, inflight = self._committed(data)
+            return max(0.0, self.daily_usd - spent - inflight)
 
-    def reserve(self, amount: float) -> float:
-        with self._lock:
-            self._roll_day()
-            if self._spent + self._reserved + amount > self.daily_usd + 1e-12:
+    def reserve(self, amount: float) -> str:
+        """Hold ``amount`` against today's cap; returns a ticket for ``settle``. Raises BudgetExceeded."""
+        with self._state() as data:
+            spent, inflight = self._committed(data)
+            if spent + inflight + amount > self.daily_usd + 1e-12:
                 raise BudgetExceeded(
-                    f"daily cap ${self.daily_usd:.4f} reached: ${self._spent:.6f} spent today, "
-                    f"${self._reserved:.6f} in flight, this call could cost up to ${amount:.6f}")
-            self._reserved += amount
-            return amount
+                    f"daily cap ${self.daily_usd:.4f} reached: ${spent:.6f} spent today, "
+                    f"${inflight:.6f} in flight, this call could cost up to ${amount:.6f}")
+            ticket = uuid.uuid4().hex
+            data["inflight"][ticket] = {"usd": float(amount), "at": time.time()}
+            return ticket
 
-    def settle(self, reserved: float, actual: float) -> None:
-        with self._lock:
-            self._roll_day()
-            self._reserved = max(0.0, self._reserved - reserved)
-            self._spent += actual
-            self._save()
+    def settle(self, ticket: str, actual: float | None) -> None:
+        """Replace a reservation with the real cost (``None``: unknown, keep the reserved worst case)."""
+        with self._state() as data:
+            held = data["inflight"].pop(ticket, {"usd": 0.0})
+            cost = float(held["usd"]) if actual is None else float(actual)
+            today = _today()
+            data["spend"][today] = round(float(data["spend"].get(today, 0.0)) + cost, 10)
 
-    def note(self, key: str, value: Any) -> None:
-        """Store a small extra value in the ledger (e.g. the date of the last scheduled run)."""
-        with self._lock:
-            self._extra[key] = value
-            self._save()
+    def claim(self, key: str, limit: int) -> int | None:
+        """Count one use of ``key`` today if it has had fewer than ``limit``; returns the new count or None."""
+        with self._state() as data:
+            uses = data["uses"][_today()]
+            if uses.get(key, 0) >= limit:
+                return None
+            uses[key] = uses.get(key, 0) + 1
+            return uses[key]
 
-    def get(self, key: str, default: Any = None) -> Any:
-        return self._extra.get(key, default)
+    def secret(self) -> str:
+        """A random value created once and kept in the ledger, for hashing visitor identifiers."""
+        with self._state() as data:
+            if "secret" not in data:
+                data["secret"] = uuid.uuid4().hex
+            return data["secret"]
+
+    def uses(self, key: str) -> int:
+        with self._state(write=False) as data:
+            return int(data["uses"][_today()].get(key, 0))

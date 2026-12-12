@@ -63,7 +63,15 @@ Prices live in `gauge/pricing.py` and are overridable per suite (`pricing:` in g
 daily cap in USD. Before each call is sent it reserves the worst case (all of `max_tokens`, plus an overestimate of
 the input at one token per 3 characters) and raises `BudgetExceeded` if that could cross the cap; the reservation
 is then replaced by the real cost. Spend is kept per UTC day in the ledger, so a restart does not reset it. Cases the
-cap stops are reported as *not evaluated*, never as quality failures.
+cap stops are reported as *not evaluated*, never as quality failures. The ledger is locked per access, so several
+processes (the daily run and the dashboard) share one cap safely.
+
+**Run it yourself.** On the `support-bot-live` suite the dashboard has a "Run it yourself, live" panel: it runs the 20
+tickets on Claude Haiku 5.5 on demand, either from the shared daily allowance (2 runs per visitor per day; visitors
+are told apart by a salted hash of their IP, the address itself is not kept) or with the visitor's own Anthropic
+key. A pasted key is used for that one run only: it is held in memory while the run lasts, is not written to the
+ledger, a result, a trace or a log, is scrubbed from any error text, and the run does not touch the shared cap.
+These runs are shown only to the visitor and are not saved to the database.
 
 ## CLI
 
@@ -92,7 +100,7 @@ gauge ci --server https://your-gauge-host --token "$GAUGE_TOKEN"
 
 Honest status, so you can weigh the claims:
 
-- **Tested:** 62 tests, run on Linux and Windows in CI, cover the scorers, judge cassettes, runner and timeouts, tracing (streamed and async), the spend cap, regression logic, storage, API auth and the CLI,
+- **Tested:** 85 tests, run on Linux and Windows in CI, cover the scorers, judge cassettes, runner and timeouts, tracing (streamed and async), the spend cap and the run-it-yourself panel, regression logic, storage, API auth and the CLI,
   including a degrade-the-prompt run that must fail the gate.
 - **The CI example uses a simulated model.** `examples/support_bot` runs a deterministic keyword "LLM" so the CI gate
   and the failing-PR demo are free and reproducible.

@@ -49,6 +49,14 @@ services:
               "--server.headless=true", "--client.toolbarMode=minimal", "--browser.gatherUsageStats=false", "--server.fileWatcherType=none"]
     environment:
       GAUGE_DB: postgresql://gauge:${POSTGRES_PASSWORD}@postgres:5432/gauge
+      # "Run it yourself" panel on the live suite: the shared allowance uses the same key, cap and ledger as
+      # the scheduled run (profile `live`). With no key here the panel offers bring-your-own-key only.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GAUGE_LIVE_DAILY_CAP_USD: ${GAUGE_LIVE_DAILY_CAP_USD:-0.01}
+      GAUGE_LIVE_RUNS_PER_VISITOR: ${GAUGE_LIVE_RUNS_PER_VISITOR:-2}
+      GAUGE_LIVE_LEDGER: /data/live-spend.json
+    volumes:
+      - live-data:/data
     depends_on:
       postgres:
         condition: service_healthy
