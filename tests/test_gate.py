@@ -136,7 +136,8 @@ def test_latency_needs_an_absolute_rise_too(tmp_path):
     assert compare(cur, base, Thresholds(min_latency_increase_ms=1000)).passed
 
 
-def test_latency_is_not_compared_across_environments(tmp_path):
+def test_latency_is_not_compared_across_environments(tmp_path, monkeypatch):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)   # this test also runs on GitHub Actions
     base = _run(tmp_path, GOOD)
     assert base.environment == "local"
     base.summary.latency_p95_ms = 100.0
