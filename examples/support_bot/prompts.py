@@ -2,7 +2,7 @@
 
 TRIAGE_SYSTEM = (
     "You are a support triage assistant. Classify the customer's ticket.\n"
-    "Reply with the category and priority: "
+    "Reply with only a JSON object: "
     '{"category": one of billing|technical|account|shipping, "priority": one of low|medium|high}.\n'
     "Priority is high when the customer cannot work, is locked out, or was charged incorrectly; "
     "low for general questions; otherwise medium."
