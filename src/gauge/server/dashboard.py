@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import os
+from html import escape
 
 import pandas as pd
 import streamlit as st
 
+from gauge.server import theme
 from gauge.server.live_ui import live_section
 from gauge.server.tour import run_tour, tour_button
 from gauge.store import Store
 
-st.set_page_config(page_title="Gauge", page_icon="📏", layout="wide")
+st.set_page_config(page_title="Gauge", page_icon=":material/straighten:", layout="wide")
+theme.inject()
 
 
 @st.cache_resource
@@ -20,8 +23,7 @@ def get_store() -> Store:
 
 with st.spinner("Loading runs…"):
     store = get_store()
-st.title("Gauge")
-st.caption("Every change is regression-tested; quality, cost and latency are visible per commit.")
+theme.masthead()
 
 with st.expander("What is this? (short version)", expanded=False):
     g1, g2, g3 = st.columns(3)
@@ -64,27 +66,26 @@ df = pd.DataFrame([{
 
 latest = df.iloc[-1]
 prev = df.iloc[-2] if len(df) > 1 else None
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Pass rate", f"{latest['pass rate']:.1%}", None if prev is None else f"{(latest['pass rate'] - prev['pass rate']) * 100:+.1f} pts")
-c2.metric("Cases", f"{int(latest['passed'])}/{int(latest['total'])}")
-c3.metric("Cost / run", f"${latest['cost ($)']:.4f}", None if prev is None else f"{latest['cost ($)'] - prev['cost ($)']:+.4f}", delta_color="inverse")
-c4.metric("Latency p95", f"{latest['p95 (ms)']:.0f} ms", None if prev is None else f"{latest['p95 (ms)'] - prev['p95 (ms)']:+.0f} ms", delta_color="inverse")
-
+theme.reading(latest, prev, f"Latest run <code>{escape(latest['commit'])}</code> on {escape(latest['branch'])}"
+              + (f": {escape(latest['message'])}" if latest["message"] else "") + f", {latest['when']:%b %d %H:%M}")
 
 df["run #"] = range(1, len(df) + 1)
-chart_df = df.set_index("run #")
-left, mid, right = st.columns(3)
-left.subheader("Pass rate per run (oldest to newest)")
-left.line_chart(chart_df["pass rate"])
-mid.subheader("Cost per run ($)")
-mid.bar_chart(chart_df["cost ($)"])
-right.subheader("Latency p95 (ms)")
-right.line_chart(chart_df["p95 (ms)"])
+st.subheader("Trend across runs")
+theme.charts(df)
 
 live_section(suite)
 
 st.subheader("Runs")
-st.dataframe(df.drop(columns=["run #", "id"]).sort_values("when", ascending=False), use_container_width=True, hide_index=True)
+st.dataframe(
+    df.drop(columns=["run #", "id"]).sort_values("when", ascending=False), use_container_width=True, hide_index=True,
+    column_config={
+        "when": st.column_config.DatetimeColumn("when", format="MMM D, HH:mm"),
+        "pass rate": st.column_config.NumberColumn("pass rate", format="percent"),
+        "cost ($)": st.column_config.NumberColumn("cost ($)", format="$%.4f"),
+        "judge cost ($)": st.column_config.NumberColumn("judge cost ($)", format="$%.4f"),
+        "p50 (ms)": st.column_config.NumberColumn("p50 (ms)", format="%.0f"),
+        "p95 (ms)": st.column_config.NumberColumn("p95 (ms)", format="%.0f"),
+    })
 
 st.subheader("Failing cases and traces")
 options = {f"{r['commit']} · {r['when']:%Y-%m-%d %H:%M} · {r['pass rate']:.1%}": r["id"] for _, r in df.sort_values("when", ascending=False).iterrows()}
@@ -94,12 +95,11 @@ failing = [c for c in run.cases if not c.passed]
 st.write(f"{len(failing)} failing of {len(run.cases)} cases")
 for case in failing[:50]:
     with st.expander(f"{case.case_id}  ·  {', '.join(case.tags)}"):
-        st.markdown(f"**Input:** {case.input}")
-        if case.expected is not None:
-            st.markdown(f"**Expected:** {case.expected}")
-        st.markdown(f"**Got:** {case.output if case.error is None else '(error) ' + case.error}")
+        got = case.output if case.error is None else "(error) " + str(case.error)
+        rows = [("Input", case.input)] + ([("Expected", case.expected)] if case.expected is not None else []) + [("Got", got)]
+        theme.html('<dl class="g-case">' + "".join(f"<dt>{k}</dt><dd>{escape(str(v))}</dd>" for k, v in rows) + "</dl>")
         for s in case.scores:
-            st.markdown(f"{'✅' if s.passed else '❌'} `{s.name}` — {s.reason}")
+            theme.html(f"<p>{theme.mark(s.passed)}<code>{escape(s.name)}</code> {escape(str(s.reason))}</p>")
         for call in case.calls:
             st.caption(f"{call.purpose} call · {call.model} · {call.input_tokens} in / {call.output_tokens} out · "
                        f"{call.latency_ms:.0f} ms · ${call.cost_usd:.5f}")

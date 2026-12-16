@@ -1,0 +1,13 @@
+# Theme and static serving for the dashboard. Run Streamlit from the repo root (or /app in the image) so this is picked up.
+[server]
+enableStaticServing = true  # fonts live in static/ next to the main script
+
+[theme]
+base = "light"
+backgroundColor = "#ECEFF0"
+secondaryBackgroundColor = "#DDE3E6"
+textColor = "#16212B"
+primaryColor = "#16212B"
+font = "Archivo"
+baseRadius = "none"
+borderColor = "#B9C3C9"
