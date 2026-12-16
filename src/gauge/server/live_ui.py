@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import streamlit as st
+from html import escape
 
-from . import live
+from . import live, theme
 
 CONTAINER_KEY = "live_run"
 
@@ -54,11 +55,10 @@ def _show(outcome: live.Outcome) -> None:
         st.success("Every case that ran matched its label.")
     for case in failing:
         with st.expander(f"{case.case_id} · expected {case.expected} · got {case.output if not case.error else '(error)'}"):
-            st.markdown(f"**Input:** {case.input}")
-            st.markdown(f"**Expected:** {case.expected}")
-            st.markdown(f"**Got:** {case.output if case.error is None else '(error) ' + case.error}")
+            rows = [("Input", case.input), ("Expected", case.expected), ("Got", case.output if case.error is None else "(error) " + str(case.error))]
+            theme.html('<dl class="g-case">' + "".join(f"<dt>{k}</dt><dd>{escape(str(v))}</dd>" for k, v in rows) + "</dl>")
             for score in case.scores:
-                st.markdown(f"{'✅' if score.passed else '❌'} `{score.name}` — {score.reason}")
+                theme.html(f"<p>{theme.mark(score.passed)}<code>{escape(score.name)}</code> {escape(str(score.reason))}</p>")
 
 
 def live_section(suite: str) -> None:
