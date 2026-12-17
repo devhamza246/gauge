@@ -16,7 +16,8 @@ CSS = """
 :root{--paper:#ECEFF0;--sheet:#F6F8F8;--ink:#16212B;--graphite:#55626D;--rule:#B9C3C9;--tape:#F2B705;--pass:#0B7A5C;--fail:#C2392B}
 html,body,.stApp,[data-testid="stAppViewContainer"]{font-family:"Archivo",system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink)}
 .stApp{background:var(--paper)}
-[data-testid="stHeader"]{background:transparent}
+[data-testid="stHeader"]{background:var(--paper);}
+@media (max-width:1024px),(pointer:coarse){html .stApp button[data-testid^="stBaseButton"],html .stApp button[role="tab"],html .stApp button[data-testid="stExpandSidebarButton"],html .stApp button[data-testid="stMainMenuButton"]{min-height:44px;min-width:44px;}}
 [data-testid="stMainBlockContainer"],.block-container{max-width:1180px;padding-top:2.2rem}
 p,li,label,[data-testid="stMarkdownContainer"]{font-family:inherit}
 :focus-visible{outline:3px solid var(--ink)!important;outline-offset:2px}
