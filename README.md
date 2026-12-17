@@ -130,3 +130,9 @@ pytest
 ```
 
 MIT licensed.
+
+---
+
+More on how Gauge was designed and what it does: [Gauge project write-up on hamzacodes.dev](https://hamzacodes.dev/projects/gauge).
+
+Built by Hamza Hameed, Python backend & AI engineer in Lahore - [hamzacodes.dev](https://hamzacodes.dev)
