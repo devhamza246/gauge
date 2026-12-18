@@ -88,6 +88,51 @@ button[kind="primary"]:hover,button[data-testid="stBaseButton-primary"]:hover,bu
 .g-case{display:grid;grid-template-columns:5.5rem minmax(0,1fr);gap:.35rem 1rem;margin:.2rem 0 .8rem}
 .g-case dt{color:var(--graphite);font-size:.9rem}.g-case dd{margin:0;overflow-wrap:anywhere}
 
+/* ---- motion: transform and opacity only (plus the SVG line draw); every effect is off under prefers-reduced-motion ---- */
+:root{--ease:cubic-bezier(.22,1,.36,1);--t-fast:160ms;--t-med:360ms;--t-slow:900ms}
+@keyframes g-rise{from{opacity:0;transform:translateY(10px)}}
+@keyframes g-fade{from{opacity:0}}
+@keyframes g-fill{from{transform:scaleX(0)}}
+@keyframes g-slide{from{transform:translateX(var(--from,0))}}
+@keyframes g-grow{from{transform:scaleY(0)}}
+@keyframes g-pop{from{opacity:0;transform:scale(0)}60%{transform:scale(1.35)}}
+@keyframes g-draw{from{stroke-dashoffset:1}}
+@keyframes g-tick{from{transform:scaleY(0)}}
+@keyframes g-flag{0%,100%{opacity:1}25%,75%{opacity:.25}}
+@keyframes g-tape{from{transform:translateX(-100%)}to{transform:translateX(350%)}}
+.g-mast svg line{transform-box:fill-box;transform-origin:50% 100%;animation:g-tick var(--t-med) var(--ease) backwards;animation-delay:calc(var(--i,0) * 28ms + 100ms)}
+.g-mast .g-word{animation:g-rise var(--t-med) var(--ease) 120ms backwards}
+.g-tag{animation:g-rise var(--t-med) var(--ease) 220ms backwards}
+.g-main .g-label,.g-main .g-delta{animation:g-fade var(--t-med) var(--ease) 500ms backwards}
+.g-big{animation:g-rise var(--t-slow) var(--ease) 200ms backwards}
+.g-row{animation:g-rise var(--t-med) var(--ease) backwards}
+.g-row:nth-child(1){animation-delay:350ms}.g-row:nth-child(2){animation-delay:450ms}.g-row:nth-child(3){animation-delay:550ms}
+.g-scale .g-fill{transform-box:fill-box;transform-origin:0 50%;animation:g-fill var(--t-slow) var(--ease) 300ms backwards}
+.g-scale .g-needle{animation:g-slide var(--t-slow) var(--ease) 300ms backwards}
+.g-scale .g-prev{animation:g-fade var(--t-med) var(--ease) 1000ms backwards}
+.g-delta.up-bad,.g-delta.down-bad{animation:g-flag 1s ease-in-out 1100ms 2 backwards}
+.g-chart{animation:g-rise var(--t-med) var(--ease) backwards}
+.g-chart:nth-child(1){animation-delay:100ms}.g-chart:nth-child(2){animation-delay:200ms}.g-chart:nth-child(3){animation-delay:300ms}
+.g-chart .g-line{stroke-dasharray:1;animation:g-draw 1.1s var(--ease) 350ms backwards}
+.g-chart .g-dot,.g-chart .g-bar{transform-box:fill-box;transition:transform var(--t-fast) var(--ease)}
+.g-chart .g-dot{transform-origin:50% 50%;animation:g-pop var(--t-med) var(--ease) backwards;animation-delay:calc(var(--i,0) * 70ms + 500ms)}
+.g-chart .g-bar{transform-origin:50% 100%;animation:g-grow var(--t-slow) var(--ease) backwards;animation-delay:calc(var(--i,0) * 50ms + 300ms)}
+.g-chart .g-dot:hover{transform:scale(1.5)}.g-chart .g-bar:hover{transform:scaleX(1.25)}
+.g-case,[data-testid="stExpanderDetails"]{animation:g-fade var(--t-med) var(--ease) backwards}
+[data-testid="stAlert"],[data-testid="stMetric"]{animation:g-rise var(--t-med) var(--ease) backwards}
+[data-testid="stColumn"]:nth-child(2) [data-testid="stMetric"]{animation-delay:70ms}[data-testid="stColumn"]:nth-child(3) [data-testid="stMetric"]{animation-delay:140ms}[data-testid="stColumn"]:nth-child(4) [data-testid="stMetric"]{animation-delay:210ms}
+.stButton>button,[data-testid="stFormSubmitButton"]>button{transition:transform var(--t-fast) var(--ease),background-color var(--t-fast),color var(--t-fast)}
+.stButton>button:active,[data-testid="stFormSubmitButton"]>button:active{transform:scale(.97)}
+[data-testid="stExpander"] summary{transition:background-color var(--t-fast)}
+/* a tape measure slides along under the spinner while a live run is going */
+[data-testid="stSpinner"]{position:relative;overflow:hidden;padding-bottom:12px}
+[data-testid="stSpinner"]::before{content:"";position:absolute;left:0;right:0;bottom:0;height:4px;background:repeating-linear-gradient(90deg,var(--ink) 0 2px,transparent 2px 8px);opacity:.35}
+[data-testid="stSpinner"]::after{content:"";position:absolute;left:0;bottom:0;width:28%;height:4px;background:var(--tape);animation:g-tape 1.4s var(--ease) infinite}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+  .g-chart .g-line{stroke-dasharray:none}
+}
+
 @media (max-width:820px){
   .g-read{grid-template-columns:1fr}.g-main{padding-right:0}
   .g-side{border-left:0;border-top:1px solid var(--rule)}.g-row{padding-left:0}
@@ -113,7 +158,7 @@ def mark(passed: bool) -> str:
 
 def masthead() -> None:
     glyph = ('<svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true"><rect x="1" y="1" width="42" height="42" fill="#F2B705" stroke="#16212B" stroke-width="2"/>'
-             + "".join(f'<line x1="{x}" x2="{x}" y1="43" y2="{43 - (22 if i % 5 == 0 else 12)}" stroke="#16212B" stroke-width="2"/>'
+             + "".join(f'<line style="--i:{i}" x1="{x}" x2="{x}" y1="43" y2="{43 - (22 if i % 5 == 0 else 12)}" stroke="#16212B" stroke-width="2"/>'
                        for i, x in enumerate(range(5, 43, 4)))
              + "</svg>")
     html(f'<div class="g-mast">{glyph}<h1 class="g-word">Gauge</h1></div>'
@@ -136,7 +181,7 @@ def _scale(rate: float, prev: float | None) -> str:
     w, x0 = 640, 1
     x = lambda v: x0 + (w - 2) * v / 100  # noqa: E731
     out = [f'<svg class="g-scale" viewBox="0 0 {w} 70" role="img" aria-label="Pass rate {rate * 100:.1f} percent on a 0 to 100 scale">',
-           f'<rect x="{x0}" y="22" width="{x(rate * 100) - x0:.1f}" height="16" fill="#F2B705"/>',
+           f'<rect class="g-fill" x="{x0}" y="22" width="{x(rate * 100) - x0:.1f}" height="16" fill="#F2B705"/>',
            f'<rect x="{x0}" y="22" width="{w - 2}" height="16" fill="none" stroke="#16212B" stroke-width="1.5"/>']
     for v in range(0, 101, 2):
         major = v % 10 == 0
@@ -144,8 +189,8 @@ def _scale(rate: float, prev: float | None) -> str:
         if major:
             out.append(f'<text x="{x(v):.1f}" y="66" text-anchor="{"start" if v == 0 else "end" if v == 100 else "middle"}">{v}</text>')
     if prev is not None:
-        out.append(f'<path d="M{x(prev * 100):.1f} 20 l-5 -9 h10 z" fill="#55626D"/><title>Previous run {prev * 100:.1f}</title>')
-    out.append(f'<line x1="{x(rate * 100):.1f}" x2="{x(rate * 100):.1f}" y1="8" y2="42" stroke="#16212B" stroke-width="3"/></svg>')
+        out.append(f'<path class="g-prev" d="M{x(prev * 100):.1f} 20 l-5 -9 h10 z" fill="#55626D"/><title>Previous run {prev * 100:.1f}</title>')
+    out.append(f'<line class="g-needle" style="--from:-{x(rate * 100) - x0:.1f}px" x1="{x(rate * 100):.1f}" x2="{x(rate * 100):.1f}" y1="8" y2="42" stroke="#16212B" stroke-width="3"/></svg>')
     return "".join(out)
 
 
@@ -195,14 +240,14 @@ def _series(title: str, caption: str, values: list[float], labels: list[str], fm
         bw = max(3.0, min(22.0, (W - L - R) / n * 0.62))
         for i, v in enumerate(values):
             last = i == n - 1
-            svg.append(f'<rect x="{sx(i) - bw / 2:.1f}" y="{sy(v):.1f}" width="{bw:.1f}" height="{sy(lo2) - sy(v):.1f}" fill="{"#F2B705" if last else "#16212B"}"'
+            svg.append(f'<rect class="g-bar" style="--i:{i}" x="{sx(i) - bw / 2:.1f}" y="{sy(v):.1f}" width="{bw:.1f}" height="{sy(lo2) - sy(v):.1f}" fill="{"#F2B705" if last else "#16212B"}"'
                        f'{RING if last else ""}><title>{escape(labels[i])}: {escape(fmt(v))}</title></rect>')
     else:
         pts = " ".join(f"{sx(i):.1f},{sy(v):.1f}" for i, v in enumerate(values))
-        svg.append(f'<polyline points="{pts}" fill="none" stroke="#16212B" stroke-width="2" stroke-linejoin="round"/>')
+        svg.append(f'<polyline class="g-line" pathLength="1" points="{pts}" fill="none" stroke="#16212B" stroke-width="2" stroke-linejoin="round"/>')
         for i, v in enumerate(values):
             last = i == n - 1
-            svg.append(f'<circle cx="{sx(i):.1f}" cy="{sy(v):.1f}" r="{5 if last else 3}" fill="{"#F2B705" if last else "#16212B"}"'
+            svg.append(f'<circle class="g-dot" style="--i:{i}" cx="{sx(i):.1f}" cy="{sy(v):.1f}" r="{5 if last else 3}" fill="{"#F2B705" if last else "#16212B"}"'
                        f'{RING if last else ""}><title>{escape(labels[i])}: {escape(fmt(v))}</title></circle>')
     svg.append(f'<text x="{L}" y="{H - 4}">{escape(labels[0])}</text><text x="{W - R}" y="{H - 4}" text-anchor="end">{escape(labels[-1])}</text></svg>')
     return f'<div class="g-chart"><h4>{escape(title)}</h4><p class="g-label">{escape(caption)}</p>{"".join(svg)}</div>'
