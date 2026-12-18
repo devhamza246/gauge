@@ -60,3 +60,49 @@ def test_charts_have_line_draw_dot_pop_and_bar_grow():
 def test_regression_delta_is_flagged():
     d = theme._delta(0.8, 0.9, lambda v: f"{v:.1f}", "", True)
     assert "g-delta" in d and "down-bad" in d
+
+
+def _bars_html(values):
+    n = len(values)
+    df = pd.DataFrame({"when": pd.date_range("2026-12-12", periods=n), "pass rate": [0.75] * n,
+                       "cost ($)": values, "p95 (ms)": [900.0] * n})
+    captured, orig = [], theme.html
+    theme.html = captured.append
+    try:
+        theme.charts(df)
+    finally:
+        theme.html = orig
+    return "".join(captured)
+
+
+def test_cost_bars_are_slim_with_gaps_and_headroom():
+    out = _bars_html([0.001] * 6)
+    bars = re.findall(r'<rect class="g-bar"[^>]*x="([\d.]+)" y="([\d.]+)" width="([\d.]+)"', out)
+    assert len(bars) == 6
+    widths = [float(w) for _, _, w in bars]
+    xs = [float(x) for x, _, _ in bars]
+    assert max(widths) <= 12, "bars must be slim, not slabs"
+    assert xs[1] - xs[0] >= 2 * widths[0], "gap between bars at least one bar width"
+    grid_top = min(float(y) for y in re.findall(r'<line x1="54" x2="[\d.]+" y1="([\d.]+)"', out))
+    assert min(float(y) for _, y, _ in bars) > grid_top, "tallest bar must stay below the top gridline"
+
+
+def test_past_bars_are_muted_and_latest_is_tape_yellow():
+    out = _bars_html([0.001, 0.002, 0.0015])
+    fills = re.findall(r'class="g-bar"[^>]*fill="(#[0-9A-F]{6})"', out)
+    assert fills[-1] == "#F2B705" and set(fills[:-1]) == {"#55626D"}
+
+
+def test_masthead_clears_streamlit_header_and_does_not_clip_title():
+    css = theme.CSS
+    pad = float(re.search(r'\.block-container\{max-width:1180px;padding-top:([\d.]+)rem', css).group(1))
+    assert pad >= 5, "main padding must clear the 60px fixed Streamlit header"
+    lh = float(re.search(r'h1\.g-word\{[^}]*line-height:([\d.]+)', css).group(1))
+    assert lh >= 1.05
+
+
+def test_constant_cost_does_not_blow_up_the_axis():
+    out = _bars_html([0.0000733] * 5)
+    assert "$1.0" not in out and "$0.000073" in out
+    heights = [float(h) for h in re.findall(r'class="g-bar"[^>]*height="([\d.]+)"', out)]
+    assert min(heights) > 60, "constant bars should stand tall, not sit as stubs on a $1 axis"
