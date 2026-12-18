@@ -109,17 +109,19 @@ for case in failing[:50]:
 run_tour("gauge", [
     {"title": "Welcome to Gauge", "body": "Gauge tests an AI feature against a fixed set of examples on every code change, so you can see whether "
      "a change made answers better or worse. This tour explains what you are looking at. Use Next, or press Esc to skip."},
-    {"sel": '[data-testid="stMain"] [data-testid="stHorizontalBlock"]', "title": "Latest run at a glance",
-     "body": "Pass rate, cases passed, cost per run and slowest-response time, each compared with the previous run."},
-    {"sel": '[data-testid="stVegaLiteChart"]', "title": "Trends across runs",
+    {"sel": ".g-read", "title": "Pass rate at a glance",
+     "body": "The big number is the share of test cases that passed on the latest run. The side rows show cases passed, cost and "
+     "slowest-response time, each compared with the previous run."},
+    {"sel": ".g-charts", "title": "Trends across runs",
      "body": "Did quality drop, or cost and latency creep up, after a change? Each point is one run, oldest to newest."},
-    {"sel": ".st-key-live_run", "title": "Run it yourself",
+    {"sel": ".st-key-live_run", "optional": True, "title": "Run it yourself",
      "body": "On the real-model suite you can run the 20 tickets live right now. Use the free shared allowance, or paste your own "
      "Anthropic key: it is used for that run only and never stored. Your run is shown only to you."},
     {"sel": '[data-testid="stDataFrame"]', "title": "Every run",
      "body": "The commit, branch, pass rate and cost of each run. A pull request can be blocked automatically when the pass rate falls."},
-    {"sel": '[data-testid="stSelectbox"]', "title": "Inspect a failure",
+    {"sel": '[data-testid="stMain"] [data-testid="stSelectbox"]', "title": "Inspect a failure",
      "body": "Pick a run to see each failing case: the input, the expected answer, what the AI said, and exactly why it failed."},
-    {"sel": '[data-testid="stSidebar"]', "title": "Filters",
-     "body": "Switch between test suites and branches here, or replay this tour with the button at the top."},
+    {"sel": '[data-testid="stSidebar"]', "sel_phone": '[data-testid="stExpandSidebarButton"]', "title": "Suite and branch pickers",
+     "body": "Switch between test suites and branches here, or replay this tour with the button at the top.",
+     "body_phone": "Open this menu to switch between test suites and branches, or to replay this tour."},
 ])
