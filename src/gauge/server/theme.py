@@ -18,13 +18,13 @@ html,body,.stApp,[data-testid="stAppViewContainer"]{font-family:"Archivo",system
 .stApp{background:var(--paper)}
 [data-testid="stHeader"]{background:var(--paper);}
 @media (max-width:1024px),(pointer:coarse){html .stApp button[data-testid^="stBaseButton"],html .stApp button[role="tab"],html .stApp button[data-testid="stExpandSidebarButton"],html .stApp button[data-testid="stMainMenuButton"]{min-height:44px;min-width:44px;}}
-[data-testid="stMainBlockContainer"],.block-container{max-width:1180px;padding-top:2.2rem}
+[data-testid="stMainBlockContainer"],.block-container{max-width:1180px;padding-top:5.5rem}
 p,li,label,[data-testid="stMarkdownContainer"]{font-family:inherit}
 :focus-visible{outline:3px solid var(--ink)!important;outline-offset:2px}
 
 /* ---- masthead ---- */
 .g-mast{display:flex;align-items:center;gap:1.1rem;flex-wrap:wrap;margin:0 0 .4rem}
-[data-testid="stMarkdownContainer"] h1.g-word{font-family:"Archivo",sans-serif;padding:0;font-stretch:125%;font-weight:800;font-size:3.2rem;line-height:.9;letter-spacing:-.02em;margin:0}
+[data-testid="stMarkdownContainer"] h1.g-word{font-family:"Archivo",sans-serif;padding:0;font-stretch:125%;font-weight:800;font-size:3.2rem;line-height:1.1;letter-spacing:-.02em;margin:0}
 .g-mast svg{flex:none}
 [data-testid="stMarkdownContainer"] p.g-tag{font-size:1rem;color:var(--graphite);max-width:46rem;line-height:1.35;margin:0 0 .15rem}
 
@@ -218,15 +218,17 @@ RING = ' stroke="#16212B" stroke-width="1.5"'
 
 
 def _series(title: str, caption: str, values: list[float], labels: list[str], fmt, kind: str, floor: float | None = None, ceil: float | None = None) -> str:
-    W, H, L, R, T, B = 340, 150, 44, 8, 10, 24
+    W, H, L, R, T, B = 340, 150, 54, 8, 10, 24
     lo = min(values) if floor is None else floor
     hi = max(values) if ceil is None else ceil
-    if hi - lo < 1e-12:
-        lo, hi = lo - 1, hi + 1
     if kind == "bars":
-        lo = 0.0
+        lo = 0.0  # bars always start at zero; a constant series then fills the axis instead of exploding it
+        if hi <= 1e-12:
+            hi = 1.0
+    elif hi - lo < 1e-12:
+        lo, hi = lo - 1, hi + 1
     pad = 0 if kind == "bars" or floor is not None else (hi - lo) * 0.12
-    lo2, hi2 = (lo if kind == "bars" else lo - pad), hi + pad
+    lo2, hi2 = (lo if kind == "bars" else lo - pad), hi + (hi - lo) * 0.12 if kind == "bars" else hi + pad
     if ceil is not None:
         hi2 = min(hi2, ceil)
     sx = lambda i: L + (W - L - R) * (i + 0.5) / len(values)  # noqa: E731
@@ -237,10 +239,10 @@ def _series(title: str, caption: str, values: list[float], labels: list[str], fm
                    f'<text x="{L - 6}" y="{sy(v) + 4:.1f}" text-anchor="end">{escape(fmt(v))}</text>')
     n = len(values)
     if kind == "bars":
-        bw = max(3.0, min(22.0, (W - L - R) / n * 0.62))
+        bw = max(3.0, min(10.0, (W - L - R) / n * 0.3))
         for i, v in enumerate(values):
             last = i == n - 1
-            svg.append(f'<rect class="g-bar" style="--i:{i}" x="{sx(i) - bw / 2:.1f}" y="{sy(v):.1f}" width="{bw:.1f}" height="{sy(lo2) - sy(v):.1f}" fill="{"#F2B705" if last else "#16212B"}"'
+            svg.append(f'<rect class="g-bar" style="--i:{i}" x="{sx(i) - bw / 2:.1f}" y="{sy(v):.1f}" width="{bw:.1f}" height="{sy(lo2) - sy(v):.1f}" fill="{"#F2B705" if last else "#55626D"}"'
                        f'{RING if last else ""}><title>{escape(labels[i])}: {escape(fmt(v))}</title></rect>')
     else:
         pts = " ".join(f"{sx(i):.1f},{sy(v):.1f}" for i, v in enumerate(values))
@@ -256,8 +258,9 @@ def _series(title: str, caption: str, values: list[float], labels: list[str], fm
 def charts(df) -> None:
     """Pass rate, cost and p95 per run, oldest to newest. ``df`` has the dashboard's columns, sorted by time."""
     labels = [f"{w:%b %d}" for w in df["when"]]
+    dp = 4 if max(df["cost ($)"]) >= 0.001 else 6  # keep axis ticks distinct for sub-tenth-of-a-cent runs
     html('<div class="g-charts">'
          + _series("Pass rate", "Oldest to newest run, in percent", [v * 100 for v in df["pass rate"]], labels, lambda v: f"{v:.0f}", "line", floor=max(0, int((min(df["pass rate"]) * 100 - 2) // 10 * 10)), ceil=100)
-         + _series("Cost per run", "US dollars", list(df["cost ($)"]), labels, lambda v: f"${v:.4f}", "bars")
+         + _series("Cost per run", "US dollars", list(df["cost ($)"]), labels, lambda v: f"${v:.{dp}f}", "bars")
          + _series("Latency p95", "Milliseconds", list(df["p95 (ms)"]), labels, lambda v: f"{v:.0f}", "line")
          + "</div>")
