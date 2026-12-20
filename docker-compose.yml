@@ -1,6 +1,8 @@
 # Self-hosted Gauge: Postgres + ingest API + Streamlit dashboard.
 #   cp .env.example .env   (set POSTGRES_PASSWORD and GAUGE_TOKEN)
 #   docker compose --env-file .env up -d --build
+# All three services run one image. CI pushes it as ghcr.io/devhamza246/gauge-app:<commit sha>; the server
+# deploy sets GAUGE_IMAGE_TAG and pulls it. Without it, `up --build` tags a local build.
 name: gauge
 
 services:
@@ -24,6 +26,7 @@ services:
   api:
     container_name: gauge-api
     build: .
+    image: ghcr.io/devhamza246/gauge-app:${GAUGE_IMAGE_TAG:-local}
     restart: unless-stopped
     environment:
       GAUGE_DB: postgresql://gauge:${POSTGRES_PASSWORD}@postgres:5432/gauge
@@ -44,6 +47,7 @@ services:
   dashboard:
     container_name: gauge-dashboard
     build: .
+    image: ghcr.io/devhamza246/gauge-app:${GAUGE_IMAGE_TAG:-local}
     restart: unless-stopped
     command: ["streamlit", "run", "/app/dashboard.py", "--server.port=8501", "--server.address=0.0.0.0",
               "--server.headless=true", "--client.toolbarMode=minimal", "--browser.gatherUsageStats=false", "--server.fileWatcherType=none"]
@@ -75,6 +79,7 @@ services:
   live-eval:
     container_name: gauge-live-eval
     build: .
+    image: ghcr.io/devhamza246/gauge-app:${GAUGE_IMAGE_TAG:-local}
     profiles: [live]
     restart: unless-stopped
     command: ["python", "/app/examples/support_live/run_daily.py"]
