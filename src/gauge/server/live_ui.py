@@ -5,6 +5,7 @@ import streamlit as st
 from html import escape
 
 from . import live, theme
+from .scroll import RESULT_KEY, scroll_to_result
 
 CONTAINER_KEY = "live_run"
 
@@ -91,6 +92,12 @@ def live_section(suite: str) -> None:
                 outcome = live.run_live(cfg, _visitor_ip(), key or None)
             key = ""
             st.session_state["live_outcome"] = outcome
+            fresh = True
+        else:
+            fresh = False
         outcome = st.session_state.get("live_outcome")
         if outcome:
-            _show(outcome)
+            with st.container(key=RESULT_KEY):
+                _show(outcome)
+            if fresh:
+                scroll_to_result()  # only right after a run, not on every rerun of the page
