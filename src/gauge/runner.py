@@ -1,8 +1,11 @@
 """Run a suite: execute the app on every case in parallel, trace its LLM calls, score the output."""
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import importlib
+import inspect
+import json
 import math
 import os
 import subprocess
@@ -10,7 +13,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -20,15 +23,15 @@ from .dataset import load_cases, load_suite
 from .judge import Judge
 from .models import Case, CaseResult, RunResult, RunSummary, ScoreResult, ScorerSpec, Suite
 from .pricing import set_pricing
-from .scorers import ScoreContext, get_scorer
-from .tracing import capture
+from .scorers import ScoreContext, get_scorer, validate_spec
+from .tracing import cancel_scope, capture
 
 
 @dataclass
 class AppOutput:
     """Return this from your app when scorers need more than the answer text (e.g. retrieved RAG passages)."""
     output: Any
-    context: list[str] = field(default_factory=list)
+    context: list[str] | None = None  # None: not reported; []: the app looked and found nothing
 
 
 def load_app(path: str) -> Callable[[Any], Any]:
@@ -61,10 +64,17 @@ def git_info() -> dict[str, str | None]:
     ref = os.environ.get("GITHUB_REF", "")
     if ref.startswith("refs/pull/"):
         pr = ref.split("/")[2]
+    # On a pull request GITHUB_SHA is a temporary merge commit; the branch's own commit is in the event.
+    pull: dict[str, Any] = {}
+    try:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        pull = event.get("pull_request") or {}
+    except (KeyError, OSError, ValueError, AttributeError):
+        pass
     return {
-        "commit": os.environ.get("GITHUB_SHA") or run("rev-parse", "HEAD"),
+        "commit": (pull.get("head") or {}).get("sha") or os.environ.get("GITHUB_SHA") or run("rev-parse", "HEAD"),
         "branch": os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME") or run("rev-parse", "--abbrev-ref", "HEAD"),
-        "message": run("log", "-1", "--pretty=%s"),
+        "message": pull.get("title") or run("log", "-1", "--pretty=%s"),
         "pr": pr,
     }
 
@@ -93,17 +103,46 @@ class AppTimeout(TimeoutError):
     pass
 
 
+_loop: asyncio.AbstractEventLoop | None = None
+_loop_lock = threading.Lock()
+
+
+def _event_loop() -> asyncio.AbstractEventLoop:
+    """One background loop for every async app call, so an app's async client is never used from two loops."""
+    global _loop
+    with _loop_lock:
+        if _loop is None:
+            _loop = asyncio.new_event_loop()
+            threading.Thread(target=_loop.run_forever, name="gauge-async", daemon=True).start()
+        return _loop
+
+
+async def _finish(awaitable: Any) -> Any:
+    return await awaitable
+
+
+def _invoke(app: Callable[[Any], Any], value: Any, box: dict[str, Any]) -> Any:
+    result = app(value)
+    if inspect.isawaitable(result):  # an `async def` app
+        box["future"] = asyncio.run_coroutine_threadsafe(_finish(result), _event_loop())
+        return box["future"].result()
+    return result
+
+
 def _call_app(app: Callable[[Any], Any], value: Any, timeout_s: float) -> Any:
-    """Call the app with a time limit. Python cannot kill a thread, so a hung call is left running in a
-    daemon thread (it cannot keep the process alive) and the case fails with a timeout."""
-    if not timeout_s or timeout_s <= 0:
-        return app(value)
+    """Call the app with a time limit. An async app is cancelled when it runs out of time. Python cannot
+    kill a thread, so a hung sync app is left in a daemon thread (it cannot keep the process alive), but wrapped
+    clients refuse to send any further call for it."""
     box: dict[str, Any] = {}
-    ctx = contextvars.copy_context()  # so LLM calls made by the app are still captured for this case
+    if not timeout_s or timeout_s <= 0:
+        return _invoke(app, value, box)
+    cancelled = threading.Event()
+    with cancel_scope(cancelled):
+        ctx = contextvars.copy_context()  # so LLM calls made by the app are still captured for this case
 
     def target() -> None:
         try:
-            box["value"] = ctx.run(app, value)
+            box["value"] = ctx.run(_invoke, app, value, box)
         except BaseException as exc:  # re-raised in the caller's thread
             box["error"] = exc
 
@@ -111,6 +150,9 @@ def _call_app(app: Callable[[Any], Any], value: Any, timeout_s: float) -> Any:
     worker.start()
     worker.join(timeout_s)
     if worker.is_alive():
+        cancelled.set()
+        if "future" in box:
+            box["future"].cancel()
         raise AppTimeout(f"the app did not return within {timeout_s:g}s (timeout_s in gauge.yml)")
     if "error" in box:
         raise box["error"]
@@ -178,6 +220,8 @@ def run_suite(config_path: str | Path, *, only_tags: list[str] | None = None, li
         if entry not in sys.path:
             sys.path.insert(0, entry)
     app = load_app(suite.app)
+    for spec in [*suite.scorers, *(s for c in cases for s in c.scorers or [])]:
+        validate_spec(spec)
     judge_cfg = dict(suite.judge)
     if judge_mode:
         judge_cfg["mode"] = judge_mode

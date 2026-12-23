@@ -21,7 +21,7 @@ app: my_package.bot:answer        # def answer(input) -> output
 scorers: [{type: exact_match}]
 EOF
 gauge baseline && git add gauge-baseline.json   # commit once; CI compares every change against it
-gauge ci                                         # run + compare; exit 1 on regression
+gauge ci                                         # run + compare; exit 1 on regression, 2 on a setup problem
 ```
 
 Add the gate to GitHub Actions:
@@ -49,20 +49,20 @@ which reproduces it end to end.
 | Piece | What it does |
 |---|---|
 | **Dataset** | YAML or JSONL. Each case has `id`, `input`, optional `expected`, `rubric`, `context`, `tags`. |
-| **App** | Any `def app(input) -> output`. Return `gauge.AppOutput(output, context=[...])` to expose retrieved RAG passages. |
+| **App** | Any `def app(input) -> output`, sync or `async`. Return `gauge.AppOutput(output, context=[...])` to expose retrieved RAG passages. |
 | **Tracing** | `@observe(model=...)`, `wrap_anthropic(client)`, `wrap_openai(client)` or `record_call(...)` capture prompt, output, tokens, latency and cost per call. The wrappers handle sync and async clients, `stream=True` and Anthropic's `messages.stream(...)`. |
 | **Scorers** | Deterministic first: `exact_match`, `contains`, `not_contains`, `regex`, `json_schema`, `field_match`, `max_length`. Then `llm_judge` (rubric) and `rag_faithfulness` (fraction of claims supported by the context). Custom: `{type: python, path: "pkg.mod:fn"}`. |
 | **Judge cassettes** | Judge replies are recorded to a JSONL cassette and replayed in CI, so judged suites are free, offline and deterministic. `gauge ci` defaults to replay. A changed output has no recorded reply, so its case is reported as *could not be scored* (a setup problem, with the command to re-record), not as a quality regression. |
 | **Storage** | SQLAlchemy: SQLite locally, PostgreSQL when self-hosted. One row per run, one per case with the full trace. |
-| **Gate** | `gauge ci` compares with a committed baseline file or the latest `main` run on your server. Limits (`thresholds:` in gauge.yml): pass-rate drop, new failures, deleted or renamed baseline cases (`max_missing_cases`, default 0), cost increase (any cost over a $0 baseline counts), p95 latency increase (relative *and* at least `min_latency_increase_ms`, only between runs from the same environment, local or GitHub Actions), optional absolute floor. Each case has a time limit (`timeout_s`, default 120). |
+| **Gate** | `gauge ci` compares with a committed baseline file or the latest `main` run on your server. Limits (`thresholds:` in gauge.yml): pass-rate drop, new failures, deleted or renamed baseline cases (`max_missing_cases`, default 0), cost increase (any cost over a $0 baseline counts), p95 latency increase (relative *and* at least `min_latency_increase_ms`, only between runs from the same environment, local or GitHub Actions), optional absolute floor. Cost is compared per case. The gate fails closed: a `--baseline` file that does not exist, a misspelled limit or scorer setting, or a run where every case crashed never passes (`--allow-missing-baseline` opts out for a first run). Each case has a time limit (`timeout_s`, default 120). |
 | **Dashboard** | Streamlit: pass rate, cost and p95 latency per commit, run table, failing cases with their traces. |
 
-Prices live in `gauge/pricing.py` and are overridable per suite (`pricing:` in gauge.yml, USD per million tokens).
+Prices live in `gauge/pricing.py` and are overridable per suite (`pricing:` in gauge.yml, USD per million tokens; cache and long-prompt rates are optional keys). A model with no price counts as $0 and the CLI names it.
 
 **Spend cap.** `wrap_anthropic(client, cap=SpendCap(0.01, ledger="spend.json"))` (or `wrap_openai`) enforces a hard
 daily cap in USD. Before each call is sent it reserves the worst case (all of `max_tokens`, plus an overestimate of
 the input at one token per 3 characters) and raises `BudgetExceeded` if that could cross the cap; the reservation
-is then replaced by the real cost. Spend is kept per UTC day in the ledger, so a restart does not reset it. Cases the
+is then replaced by the real cost. Spend is kept per UTC day in the ledger, so a restart does not reset it. A reservation whose call never reported back is booked at its worst case, and the parts of a client the cap cannot cover (batches, raw requests) raise `UntrackedCall`. Cases the
 cap stops are reported as *not evaluated*, never as quality failures. The ledger is locked per access, so several
 processes (the daily run and the dashboard) share one cap safely.
 

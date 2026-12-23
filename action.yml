@@ -80,9 +80,15 @@ runs:
           gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$report" \
             || echo "could not post the PR comment (missing pull-requests: write?)"
         fi
-    - name: Fail on regression
+    - name: Fail on regression or setup error
       if: ${{ steps.gauge.outputs.exit_code != '0' }}
       shell: bash
+      env:
+        EXIT_CODE: ${{ steps.gauge.outputs.exit_code }}
       run: |
-        echo "Gauge detected a regression (see the job summary)." >&2
+        if [ "$EXIT_CODE" = "1" ]; then
+          echo "Gauge detected a regression (see the job summary)." >&2
+        else
+          echo "Gauge could not run the evaluation (exit $EXIT_CODE): a configuration, baseline or server problem, not a regression. See the previous step." >&2
+        fi
         exit 1

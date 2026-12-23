@@ -23,8 +23,8 @@ def write_suite(tmp_path: Path, app: str, scorers: str = "[{type: exact_match}]"
 
 
 def test_pricing_known_and_unknown_models():
-    assert cost_usd("claude-haiku-5-5", 1_000_000, 1_000_000) == pytest.approx(0.60)
-    assert cost_usd("claude-haiku-5-5-20261101", 1_000_000, 0) == pytest.approx(0.10)
+    assert cost_usd("claude-haiku-5-5", 100_000, 100_000) == pytest.approx(0.060)
+    assert cost_usd("claude-haiku-5-5-20261101", 100_000, 0) == pytest.approx(0.010)
     assert cost_usd("mystery-model", 1000, 1000) == 0.0
 
 

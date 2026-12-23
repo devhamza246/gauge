@@ -1,7 +1,9 @@
 """Compare a run with a baseline and render the verdict (pass or regression) as markdown."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
+from html import escape
 
 from .models import CaseResult, RunResult, Thresholds
 
@@ -48,6 +50,8 @@ def compare(current: RunResult, baseline: RunResult | None, thresholds: Threshol
         verdict.reasons.append(
             f"{len(over_budget)} case(s) were not run because the spend cap was reached, so their quality is "
             "unknown. This is a budget limit, not a measured quality drop")
+    if current.cases and all(c.error_kind == "app" for c in current.cases):
+        verdict.reasons.append(f"every case crashed, so nothing was measured; first error: {_clip(current.cases[0].error, 160)}")
     current_rate = _scored_pass_rate(current)
     if t.min_pass_rate is not None and current_rate is not None and current_rate < t.min_pass_rate:
         verdict.reasons.append(f"pass rate {current_rate:.1%} is below the required minimum {t.min_pass_rate:.1%}")
@@ -80,11 +84,12 @@ def compare(current: RunResult, baseline: RunResult | None, thresholds: Threshol
         verdict.reasons.append(
             f"{len(verdict.missing)} baseline case(s) are missing from this run (deleted or renamed); "
             f"limit is {t.max_missing_cases}. If that is intended, regenerate the baseline in the same change")
-    cost_delta = cs.cost_usd - bs.cost_usd
-    if bs.cost_usd > 0 and cost_delta / bs.cost_usd > t.max_cost_increase + 1e-9:
+    # Per case, so adding cases to the dataset is not read as the app getting more expensive.
+    before_each, now_each = bs.cost_usd / max(bs.total, 1), cs.cost_usd / max(cs.total, 1)
+    if before_each > 0 and now_each / before_each - 1 > t.max_cost_increase + 1e-9:
         verdict.reasons.append(
-            f"cost rose {cost_delta / bs.cost_usd:.0%} "
-            f"(${bs.cost_usd:.4f} to ${cs.cost_usd:.4f}); limit is {t.max_cost_increase:.0%}")
+            f"cost rose {now_each / before_each - 1:.0%} per case "
+            f"(${bs.cost_usd:.4f} for {bs.total} to ${cs.cost_usd:.4f} for {cs.total}); limit is {t.max_cost_increase:.0%}")
     elif bs.cost_usd <= 0 and cs.cost_usd > 1e-9:
         verdict.reasons.append(
             f"cost rose from $0 to ${cs.cost_usd:.4f}: the baseline had no cost, so any cost exceeds the "
@@ -115,6 +120,14 @@ def _clip(value: object, n: int = 400) -> str:
     return text if len(text) <= n else text[:n] + "..."
 
 
+def _code(value: object, n: int = 400) -> str:
+    """Untrusted text (model output, inputs) as one inert Markdown code span: no mentions, links or HTML."""
+    text = " ".join(_clip(value, n).split()) or "(empty)"
+    fence = "`" * (max((len(run) for run in re.findall("`+", text)), default=0) + 1)
+    pad = " " if text[0] == "`" or text[-1] == "`" else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
 def render_markdown(current: RunResult, verdict: Verdict, max_cases: int = 10) -> str:
     cs = current.summary
     status = "PASSED" if verdict.passed else "REGRESSION DETECTED"
@@ -133,7 +146,7 @@ def render_markdown(current: RunResult, verdict: Verdict, max_cases: int = 10) -
     lines.append(f"| Tokens in / out | {cs.input_tokens} / {cs.output_tokens} | "
                  f"{(f'{b.input_tokens} / {b.output_tokens}') if b else 'n/a'} |")
     if current.commit:
-        lines.append(f"\nCommit `{current.commit[:10]}`" + (f" on `{current.branch}`" if current.branch else ""))
+        lines.append(f"\nCommit `{current.commit[:10]}`" + (f" on {_code(current.branch)}" if current.branch else ""))
     if verdict.baseline is None:
         lines.append("\n_No baseline yet: this run only checks absolute limits. Commit a baseline to enable the regression gate._")
     if verdict.reasons:
@@ -146,7 +159,7 @@ def render_markdown(current: RunResult, verdict: Verdict, max_cases: int = 10) -
         lines.append(f"\n**Cases that could not be evaluated** ({len(verdict.unscored)}; setup problem or spend cap, "
                      "not a quality result)")
         for case in verdict.unscored[:max_cases]:
-            lines.append(f"- `{case.case_id}`: {_clip(case.error, 240)}")
+            lines.append(f"- {_code(case.case_id)}: {_code(case.error, 240)}")
         if len(verdict.unscored) > max_cases:
             lines.append(f"- …and {len(verdict.unscored) - max_cases} more.")
     failing = verdict.new_failures or ([c for c in current.cases if not c.passed and c.error_kind not in NOT_EVALUATED]
@@ -155,26 +168,28 @@ def render_markdown(current: RunResult, verdict: Verdict, max_cases: int = 10) -
         title = "Cases that passed on the baseline and now fail" if verdict.new_failures else "Failing cases"
         lines.append(f"\n**{title}** ({len(failing)})")
         for case in failing[:max_cases]:
-            lines.append(f"\n<details><summary><code>{case.case_id}</code>"
-                         + (f" · {', '.join(case.tags)}" if case.tags else "") + "</summary>\n")
-            lines.append(f"- **input:** {_clip(case.input, 300)}")
+            lines.append(f"\n<details><summary><code>{escape(case.case_id)}</code>"
+                         + (f" · {escape(', '.join(case.tags))}" if case.tags else "") + "</summary>\n")
+            lines.append(f"- **input:** {_code(case.input, 300)}")
             if case.expected is not None:
-                lines.append(f"- **expected:** {_clip(case.expected, 300)}")
-            lines.append(f"- **got:** {_clip(case.output) if case.error is None else '(error) ' + (case.error or '')}")
+                lines.append(f"- **expected:** {_code(case.expected, 300)}")
+            lines.append(f"- **got:** {_code(case.output) if case.error is None else '(error) ' + _code(case.error)}")
             for s in case.scores:
-                lines.append(f"- {'✅' if s.passed else '❌'} `{s.name}`: {_clip(s.reason, 240)}")
+                lines.append(f"- {'✅' if s.passed else '❌'} {_code(s.name)}: {_code(s.reason, 240)}")
             app_calls = [c for c in case.calls if c.purpose == "app"]
             if app_calls:
                 call = app_calls[0]
                 lines.append(f"- **trace:** {call.model}, {call.input_tokens} in / {call.output_tokens} out tokens, "
                              f"{call.latency_ms:.0f} ms, ${call.cost_usd:.5f}")
                 if call.prompt:
-                    lines.append(f"\n```text\n{_clip(call.prompt, 600)}\n```")
+                    prompt = _clip(call.prompt, 600)
+                    fence = "`" * max(3, max((len(run) for run in re.findall("`+", prompt)), default=0) + 1)
+                    lines.append(f"\n{fence}text\n{prompt}\n{fence}")
             lines.append("\n</details>")
         if len(failing) > max_cases:
             lines.append(f"\n…and {len(failing) - max_cases} more.")
     if verdict.fixed:
-        lines.append(f"\nFixed since the baseline: {', '.join(f'`{i}`' for i in verdict.fixed[:10])}")
+        lines.append(f"\nFixed since the baseline: {', '.join(_code(i) for i in verdict.fixed[:10])}")
     if verdict.missing:
-        lines.append(f"\nBaseline cases missing from this run: {', '.join(f'`{i}`' for i in verdict.missing[:10])}")
+        lines.append(f"\nBaseline cases missing from this run: {', '.join(_code(i) for i in verdict.missing[:10])}")
     return "\n".join(lines) + "\n"
