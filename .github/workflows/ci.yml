@@ -99,6 +99,19 @@ jobs:
           cache-from: type=gha,scope=gauge
           cache-to: type=gha,mode=max,scope=gauge
 
+      # The tests run from the source tree; this proves that the installed package works too (migrations, page).
+      - name: Start the image
+        run: |
+          docker run --rm gauge-app:scan pip check
+          docker run -d --name api -e GAUGE_DB=sqlite:////tmp/g.db -p 127.0.0.1:8000:8000 gauge-app:scan
+          docker run -d --name ui -e GAUGE_DB=sqlite:////tmp/g.db -p 127.0.0.1:8501:8501 gauge-app:scan \
+            streamlit run /app/dashboard.py --server.port=8501 --server.address=0.0.0.0 --server.headless=true
+          for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8501/_stcore/health; do
+            curl -fsS --retry 20 --retry-delay 1 --retry-all-errors "$url" || { docker logs api; docker logs ui; exit 1; }
+          done
+          docker exec ui python -c "from streamlit.testing.v1 import AppTest; assert not AppTest.from_file('/app/dashboard.py', default_timeout=30).run().exception"
+          docker rm -f api ui
+
       # HIGH findings are report-only; fixable CRITICAL fails the build.
       - name: Report image (HIGH+CRITICAL, non-blocking)
         uses: aquasecurity/trivy-action@v0.36.0
