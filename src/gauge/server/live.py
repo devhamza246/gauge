@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import ipaddress
 import os
 import sys
 import threading
@@ -26,6 +27,7 @@ from ..models import RunResult
 SUITE = "support-bot-live"
 KEY_PREFIX = "sk-ant-"
 MIN_ALLOWANCE_USD = 0.0003   # about two calls' worst case: below this a shared run could not get started
+DAILY_RUN_SHARE = 0.3        # of the shared cap, kept for the scheduled run so visitors cannot use it all up
 _slots = threading.BoundedSemaphore(int(os.environ.get("GAUGE_LIVE_MAX_CONCURRENT", "2")))
 
 
@@ -38,7 +40,8 @@ class LiveConfig:
 
     @classmethod
     def from_env(cls) -> "LiveConfig":
-        cap = SpendCap(float(os.environ.get("GAUGE_LIVE_DAILY_CAP_USD", "0.01")),
+        daily = float(os.environ.get("GAUGE_LIVE_DAILY_CAP_USD", "0.01"))
+        cap = SpendCap(daily, hold_back=daily * DAILY_RUN_SHARE,
                        ledger=os.environ.get("GAUGE_LIVE_LEDGER", "live-spend.json"))
         return cls(cap=cap, server_key=os.environ.get("ANTHROPIC_API_KEY") or None,
                    shared_runs_per_visitor=int(os.environ.get("GAUGE_LIVE_RUNS_PER_VISITOR", "2")))
@@ -73,9 +76,22 @@ def available() -> tuple[bool, str]:
     return True, ""
 
 
+def _network(ip: str) -> str:
+    """One home connection holds a whole IPv6 /64, so its addresses count as one visitor."""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if address.version == 6:
+        if address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.ip_network((address, 64), strict=False))
+    return str(address)
+
+
 def visitor_id(cap: SpendCap, ip: str) -> str:
     """A salted hash: stable for the day's limits, not reversible without the ledger's secret."""
-    return hashlib.sha256(f"{cap.secret()}:{ip}".encode()).hexdigest()[:16]
+    return hashlib.sha256(f"{cap.secret()}:{_network(ip)}".encode()).hexdigest()[:16]
 
 
 def valid_key_shape(key: str) -> bool:

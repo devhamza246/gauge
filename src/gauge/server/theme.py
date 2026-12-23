@@ -165,12 +165,17 @@ def masthead() -> None:
          '<p class="g-tag">Every change is regression-tested; quality, cost and latency are visible per commit.</p>')
 
 
+def money(value: float) -> str:
+    """US dollars, with enough decimals that a sub-cent change does not read as $0.0000."""
+    return f"${value:.6f}" if 0 < abs(value) < 0.001 else f"${value:.4f}"
+
+
 def _delta(cur: float, prev: float | None, fmt, unit: str, higher_is_better: bool) -> str:
     if prev is None:
         return '<p class="g-delta flat">First run on this branch</p>'
     d = cur - prev
     if abs(d) < 1e-12:
-        return f'<p class="g-delta flat">No change from the previous run</p>'
+        return '<p class="g-delta flat">No change from the previous run</p>'
     good = (d > 0) == higher_is_better
     cls = f"{'up' if d > 0 else 'down'}-{'good' if good else 'bad'}"
     return f'<p class="g-delta {cls}"><b>{"+" if d > 0 else "-"}{fmt(abs(d))}{unit}</b> from the previous run</p>'
@@ -201,8 +206,8 @@ def reading(latest: dict, prev: dict | None, meta: str) -> None:
     rows = [
         ("Cases passed", f'{int(latest["passed"])}<span style="color:var(--graphite);font-weight:400"> / {int(latest["total"])}</span>',
          _delta(latest["passed"], None if p is None else p["passed"], lambda v: f"{v:.0f}", "", True)),
-        ("Cost per run", f'${latest["cost ($)"]:.4f}',
-         _delta(latest["cost ($)"], None if p is None else p["cost ($)"], lambda v: f"${v:.4f}", "", False)),
+        ("Cost per run", money(latest["cost ($)"]),
+         _delta(latest["cost ($)"], None if p is None else p["cost ($)"], money, "", False)),
         ("Latency p95", f'{latest["p95 (ms)"]:.0f} ms',
          _delta(latest["p95 (ms)"], None if p is None else p["p95 (ms)"], lambda v: f"{v:.0f}", " ms", False)),
     ]

@@ -82,10 +82,14 @@ def _file_lock(path: Path) -> Iterator[None]:
 
 
 class SpendCap:
-    def __init__(self, daily_usd: float, ledger: str | Path | None = None, inflight_ttl_s: float = 600.0):
+    def __init__(self, daily_usd: float, ledger: str | Path | None = None, inflight_ttl_s: float = 600.0,
+                 hold_back: float = 0.0):
+        """``hold_back``: part of the day's money this user of the ledger may not touch, because another user of
+        the same ledger (a scheduled run, say) needs it."""
         if daily_usd < 0:
             raise ValueError("daily_usd must be >= 0")
         self.daily_usd = float(daily_usd)
+        self.limit_usd = max(0.0, self.daily_usd - hold_back)
         self.ledger = Path(ledger) if ledger else None
         self.inflight_ttl_s = inflight_ttl_s
         self._lock = threading.Lock()
@@ -140,15 +144,15 @@ class SpendCap:
     def remaining(self) -> float:
         with self._state(write=False) as data:
             spent, inflight = self._committed(data)
-            return max(0.0, self.daily_usd - spent - inflight)
+            return max(0.0, self.limit_usd - spent - inflight)
 
     def reserve(self, amount: float) -> str:
         """Hold ``amount`` against today's cap; returns a ticket for ``settle``. Raises BudgetExceeded."""
         with self._state() as data:
             spent, inflight = self._committed(data)
-            if spent + inflight + amount > self.daily_usd + 1e-12:
+            if spent + inflight + amount > self.limit_usd + 1e-12:
                 raise BudgetExceeded(
-                    f"daily cap ${self.daily_usd:.4f} reached: ${spent:.6f} spent today, "
+                    f"daily cap ${self.limit_usd:.4f} reached: ${spent:.6f} spent today, "
                     f"${inflight:.6f} in flight, this call could cost up to ${amount:.6f}")
             ticket = uuid.uuid4().hex
             data["inflight"][ticket] = {"usd": float(amount), "at": time.time()}

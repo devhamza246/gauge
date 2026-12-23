@@ -78,7 +78,7 @@ def live_section(suite: str) -> None:
         if cfg.server_key:
             left = cfg.cap.remaining
             st.caption(f"Free: {cfg.shared_runs_per_visitor} runs per visitor per day from a shared allowance "
-                       f"(${left:.4f} of today's ${cfg.cap.daily_usd:.2f} left). Or paste your own Anthropic key: it is "
+                       f"(${left:.4f} of today's ${cfg.cap.limit_usd:.4f} left). Or paste your own Anthropic key: it is "
                        "used for this run only, never stored or logged, and does not touch the allowance.")
         else:
             st.caption("Paste your own Anthropic key to run. It is used for this run only and never stored or logged.")
