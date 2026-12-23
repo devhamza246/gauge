@@ -13,7 +13,15 @@ from .compare import compare, render_markdown
 from .dataset import DatasetError
 from .judge import JudgeError
 from .models import RunResult, RunSummary
+from .pricing import price_for
 from .runner import percentile, run_suite
+
+
+DEFAULT_BASELINE = "gauge-baseline.json"
+
+
+class SetupError(ValueError):
+    """Gauge could not do its job (exit code 2), as opposed to a measured regression (exit code 1)."""
 
 
 def _write_json(path: str, run: RunResult) -> None:
@@ -32,9 +40,13 @@ def _server_args(p: argparse.ArgumentParser) -> None:
 def _push(run: RunResult, server: str | None, token: str | None) -> str | None:
     if not server:
         return None
-    response = httpx.post(f"{server.rstrip('/')}/api/runs", content=run.model_dump_json(),
-                          headers={"authorization": f"Bearer {token or ''}", "content-type": "application/json"},
-                          timeout=60)
+    try:
+        response = httpx.post(f"{server.rstrip('/')}/api/runs", content=run.model_dump_json(),
+                              headers={"authorization": f"Bearer {token or ''}", "content-type": "application/json"},
+                              timeout=60)
+    except httpx.HTTPError as exc:  # the verdict does not depend on the upload
+        print(f"warning: could not upload the run to {server}: {type(exc).__name__}", file=sys.stderr)
+        return None
     if response.status_code >= 400:
         print(f"warning: could not upload the run to {server}: {response.status_code} {response.text[:160]}",
               file=sys.stderr)
@@ -43,11 +55,16 @@ def _push(run: RunResult, server: str | None, token: str | None) -> str | None:
 
 
 def _fetch_baseline(server: str, token: str | None, suite: str, branch: str) -> RunResult | None:
-    response = httpx.get(f"{server.rstrip('/')}/api/baseline", params={"suite": suite, "branch": branch},
-                         headers={"authorization": f"Bearer {token or ''}"}, timeout=30)
-    if response.status_code == 404:
-        return None
-    response.raise_for_status()
+    try:
+        response = httpx.get(f"{server.rstrip('/')}/api/baseline", params={"suite": suite, "branch": branch},
+                             headers={"authorization": f"Bearer {token or ''}"}, timeout=30)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise SetupError(f"could not fetch the baseline from {server}: HTTP {exc.response.status_code}") from exc
+    except httpx.HTTPError as exc:
+        raise SetupError(f"could not fetch the baseline from {server}: {type(exc).__name__}") from exc
     return RunResult.model_validate(response.json())
 
 
@@ -56,6 +73,11 @@ def _print_summary(run: RunResult) -> None:
     print(f"{run.suite}: {s.passed}/{s.total} passed ({s.pass_rate:.1%}) | cost ${s.cost_usd:.4f} "
           f"(+judge ${s.judge_cost_usd:.4f}) | p50 {s.latency_p50_ms:.0f} ms p95 {s.latency_p95_ms:.0f} ms | "
           f"{s.duration_s:.1f}s", flush=True)
+    unpriced = sorted({call.model for c in run.cases for call in c.calls
+                       if not call.cost_usd and (call.input_tokens or call.output_tokens) and price_for(call.model) is None})
+    if unpriced:
+        print(f"note: no price for {', '.join(unpriced)}, so those calls count as $0; add them under `pricing:` in "
+              "gauge.yml", file=sys.stderr)
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -79,6 +101,11 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_baseline(args: argparse.Namespace) -> int:
     run = run_suite(args.config, judge_mode=args.judge_mode)
     _print_summary(run)
+    broken = [c for c in run.cases if c.error]
+    if broken and not args.allow_errors:
+        raise SetupError(f"baseline not written: {len(broken)} case(s) ended in an error, so the gate could never "
+                         f"notice them breaking. First: {broken[0].case_id}: {broken[0].error}. "
+                         "Fix them, or pass --allow-errors")
     _write_json(args.out, run)
     print(f"baseline written to {args.out}")
     return 0
@@ -86,7 +113,9 @@ def cmd_baseline(args: argparse.Namespace) -> int:
 
 def cmd_compare(args: argparse.Namespace) -> int:
     current = _read_run(args.results)
-    baseline = _read_run(args.baseline) if args.baseline and Path(args.baseline).is_file() else None
+    if args.baseline and not Path(args.baseline).is_file():
+        raise SetupError(f"baseline file not found: {args.baseline}")
+    baseline = _read_run(args.baseline) if args.baseline else None
     verdict = compare(current, baseline)
     text = render_markdown(current, verdict)
     print(text)
@@ -96,10 +125,15 @@ def cmd_compare(args: argparse.Namespace) -> int:
 
 
 def cmd_ci(args: argparse.Namespace) -> int:
+    found = bool(args.baseline) and Path(args.baseline).is_file()
+    named = args.baseline and Path(args.baseline) != Path(DEFAULT_BASELINE)
+    if named and not found and not args.server and not args.allow_missing_baseline:
+        raise SetupError(f"baseline file not found: {args.baseline}. Without it nothing is compared; check the path, "
+                         "or pass --allow-missing-baseline for a first run")
     run = run_suite(args.config, judge_mode=args.judge_mode or "replay")
     _print_summary(run)
     baseline: RunResult | None = None
-    if args.baseline and Path(args.baseline).is_file():
+    if found:
         baseline = _read_run(args.baseline)
     elif args.server:
         baseline = _fetch_baseline(args.server, args.token, run.suite, args.base_branch)
@@ -207,7 +241,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("baseline", help="run the suite and write a baseline file")
     p.add_argument("-c", "--config", default="gauge.yml")
-    p.add_argument("--out", default="gauge-baseline.json")
+    p.add_argument("--out", default=DEFAULT_BASELINE)
+    p.add_argument("--allow-errors", action="store_true", help="write the baseline even if some cases ended in an error")
     p.add_argument("--judge-mode", choices=["auto", "live", "replay"])
     p.set_defaults(fn=cmd_baseline)
 
@@ -219,7 +254,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("ci", help="run, compare with the baseline, write a PR summary, exit 1 on regression")
     p.add_argument("-c", "--config", default="gauge.yml")
-    p.add_argument("--baseline", default="gauge-baseline.json", help="baseline file (preferred if it exists)")
+    p.add_argument("--baseline", default=DEFAULT_BASELINE, help="baseline file (preferred if it exists)")
+    p.add_argument("--allow-missing-baseline", action="store_true",
+                   help="do not fail when the file given with --baseline does not exist")
     p.add_argument("--base-branch", default="main", help="branch whose latest server run is the baseline")
     p.add_argument("--md")
     p.add_argument("--out")

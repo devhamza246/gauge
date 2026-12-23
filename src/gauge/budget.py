@@ -8,7 +8,7 @@ arrives, the reservation is replaced by the real cost.
 The ledger is a small JSON file holding spend per UTC day and the reservations in flight. Every read and
 write happens under an exclusive file lock, so several processes (say, a scheduler and a web dashboard) can
 share one ledger and one cap; a restart does not reset it. A reservation left behind by a crashed process
-expires after ``inflight_ttl_s`` and stops counting.
+expires after ``inflight_ttl_s`` and is booked as spent at its worst case, because the call may have been sent.
 """
 from __future__ import annotations
 
@@ -48,9 +48,18 @@ def worst_case_cost(model: str, prompt: Any, max_tokens: int) -> float:
     if price_for(model) is None:
         raise BudgetExceeded(f"no price for model {model!r}: a spend cap cannot be enforced without one "
                              "(add it under `pricing:` in gauge.yml or to gauge.pricing)")
-    text = prompt if isinstance(prompt, str) else json.dumps(prompt, default=str)
+    text = prompt if isinstance(prompt, str) else json.dumps(prompt, default=_describe)
     input_tokens = len(text) // CHARS_PER_TOKEN + OVERHEAD_TOKENS
+    if '"cache_control"' in text:  # writing to the prompt cache costs more than plain input
+        return cost_usd(model, 0, int(max_tokens), cache_write_1h=input_tokens)
     return cost_usd(model, input_tokens, int(max_tokens))
+
+
+def _describe(value: Any) -> Any:
+    """JSON fallback: a Pydantic class passed as an output format is sent to the provider as its schema."""
+    if isinstance(value, type) and hasattr(value, "model_json_schema"):
+        return value.model_json_schema()
+    return str(value)
 
 
 @contextmanager
@@ -105,8 +114,14 @@ class SpendCap:
         month = today[:8] + "01"
         data["spend"] = {d: v for d, v in data.get("spend", {}).items() if d >= month}
         now = time.time()
-        data["inflight"] = {k: v for k, v in data.get("inflight", {}).items()
-                            if now - v.get("at", 0) < self.inflight_ttl_s}
+        held, data["inflight"] = data.get("inflight", {}), {}
+        for ticket, hold in held.items():
+            if now - hold.get("at", 0) < self.inflight_ttl_s:
+                data["inflight"][ticket] = hold
+                continue
+            day = datetime.fromtimestamp(hold.get("at", 0), timezone.utc).date().isoformat()
+            if day >= month:
+                data["spend"][day] = round(float(data["spend"].get(day, 0.0)) + float(hold["usd"]), 10)
         data["uses"] = {today: data.get("uses", {}).get(today, {})}
 
     @staticmethod
@@ -142,7 +157,9 @@ class SpendCap:
     def settle(self, ticket: str, actual: float | None) -> None:
         """Replace a reservation with the real cost (``None``: unknown, keep the reserved worst case)."""
         with self._state() as data:
-            held = data["inflight"].pop(ticket, {"usd": 0.0})
+            held = data["inflight"].pop(ticket, None)
+            if held is None:
+                return  # expired earlier, and already booked at its worst case
             cost = float(held["usd"]) if actual is None else float(actual)
             today = _today()
             data["spend"][today] = round(float(data["spend"].get(today, 0.0)) + cost, 10)

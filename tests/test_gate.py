@@ -108,11 +108,11 @@ def test_case_cost_counts_app_calls_only(tmp_path):
         "@observe(model='claude-haiku-5-5')\n"
         "def app(q):\n    return 'x', {'input_tokens': 1000, 'output_tokens': 10}\n"
         "def score(case, output, ctx):\n"
-        "    record_call(model='claude-haiku-5-5', input_tokens=1_000_000, purpose='judge')\n"
+        "    record_call(model='claude-haiku-5-5', input_tokens=100_000, purpose='judge')\n"
         "    return ScoreResult(name='s', passed=True)\n")
     run = run_suite(write_suite(tmp_path, "costly:app", scorers="[{type: python, path: 'costly:score'}]"))
     assert abs(run.cases[0].cost_usd - 0.000105) < 1e-12             # 1000 in at $0.10/1M + 10 out at $0.50/1M
-    assert abs(run.summary.judge_cost_usd - 0.3) < 1e-9              # 3 cases x 1M judge tokens
+    assert abs(run.summary.judge_cost_usd - 0.03) < 1e-9             # 3 cases x 100k judge tokens
 
 
 def test_cost_rising_from_zero_fails(tmp_path):

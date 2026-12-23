@@ -30,6 +30,31 @@ class JudgeReply:
     output_tokens: int = 0
 
 
+RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
+ATTEMPTS = 4
+
+
+def _post(url: str, **kwargs: Any) -> httpx.Response:
+    """POST, waiting and retrying on rate limits, overload and dropped connections."""
+    for attempt in range(ATTEMPTS):
+        last = attempt == ATTEMPTS - 1
+        wait = 2.0 ** attempt
+        try:
+            response = httpx.post(url, timeout=60, **kwargs)
+        except httpx.TransportError as exc:
+            if last:
+                raise JudgeError(f"could not reach the judge provider: {type(exc).__name__}") from exc
+        else:
+            if last or response.status_code not in RETRY_STATUS:
+                return response
+            try:
+                wait = min(30.0, max(0.0, float(response.headers.get("retry-after", wait))))
+            except ValueError:
+                pass
+        time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
 Provider = Callable[[str, str, str], JudgeReply]  # (model, system, user) -> reply
 
 
@@ -42,10 +67,10 @@ def anthropic_provider(api_key: str | None = None, base_url: str = "https://api.
         payload = {"model": model, "max_tokens": 700, "system": system, "temperature": 0,
                    "messages": [{"role": "user", "content": user}]}
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
-        response = httpx.post(f"{base_url}/v1/messages", headers=headers, json=payload, timeout=60)
+        response = _post(f"{base_url}/v1/messages", headers=headers, json=payload)
         if response.status_code == 400 and "temperature" in response.text.lower():
             payload.pop("temperature")  # some models fix their own sampling; retry without it
-            response = httpx.post(f"{base_url}/v1/messages", headers=headers, json=payload, timeout=60)
+            response = _post(f"{base_url}/v1/messages", headers=headers, json=payload)
         if response.status_code == 401:
             raise JudgeError("the Anthropic API rejected the key (401): check ANTHROPIC_API_KEY")
         if response.status_code >= 400:
@@ -64,12 +89,11 @@ def openai_provider(api_key: str | None = None, base_url: str = "https://api.ope
     def call(model: str, system: str, user: str) -> JudgeReply:
         if not key:
             raise JudgeError("OPENAI_API_KEY is not set (judge mode needs it for uncached calls)")
-        response = httpx.post(
+        response = _post(
             f"{base_url}/chat/completions",
             headers={"authorization": f"Bearer {key}"},
             json={"model": model, "temperature": 0,
                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
-            timeout=60,
         )
         if response.status_code >= 400:
             raise JudgeError(f"judge provider returned {response.status_code}: {response.text[:200]}")

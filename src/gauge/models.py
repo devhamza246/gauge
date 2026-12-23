@@ -65,6 +65,8 @@ class LLMCall(BaseModel):
     output: Any = None
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_write_tokens: int = 0  # prompt-cache tokens, billed apart from input_tokens
+    cache_read_tokens: int = 0
     latency_ms: float = 0.0
     cost_usd: float = 0.0
     purpose: str = "app"   # "app" or "judge"

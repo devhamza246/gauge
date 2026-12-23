@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import inspect
+import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
@@ -34,13 +35,45 @@ def capture() -> Iterator[list[LLMCall]]:
         _current.reset(token)
 
 
+class UntrackedCall(RuntimeError):
+    """This part of a capped client is not covered by the spend cap, so it is refused rather than left uncapped."""
+
+
+class CaseCancelled(RuntimeError):
+    """The case already timed out: its app may not send further calls."""
+
+
+_cancelled: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar("gauge_cancelled", default=None)
+
+
+@contextmanager
+def cancel_scope(event: threading.Event) -> Iterator[None]:
+    """Wrapped clients used in this context stop sending calls once ``event`` is set."""
+    token = _cancelled.set(event)
+    try:
+        yield
+    finally:
+        _cancelled.reset(token)
+
+
+def _check_cancelled() -> None:
+    event = _cancelled.get()
+    if event is not None and event.is_set():
+        raise CaseCancelled("the case timed out, so this call was not sent")
+
+
 def record_call(*, model: str, prompt: Any = None, output: Any = None, input_tokens: int = 0,
                 output_tokens: int = 0, latency_ms: float = 0.0, purpose: str = "app",
-                error: str | None = None, cost: float | None = None) -> LLMCall:
+                error: str | None = None, cost: float | None = None, cache_write_tokens: int = 0,
+                cache_write_1h_tokens: int = 0, cache_read_tokens: int = 0) -> LLMCall:
+    """``input_tokens`` excludes cached tokens; ``cache_write_tokens`` are 5-minute writes."""
     call = LLMCall(
         model=model, prompt=prompt, output=output, input_tokens=int(input_tokens or 0),
         output_tokens=int(output_tokens or 0), latency_ms=float(latency_ms), purpose=purpose, error=error,
-        cost_usd=cost if cost is not None else cost_usd(model, int(input_tokens or 0), int(output_tokens or 0)),
+        cache_write_tokens=cache_write_tokens + cache_write_1h_tokens, cache_read_tokens=cache_read_tokens,
+        cost_usd=cost if cost is not None else cost_usd(
+            model, int(input_tokens or 0), int(output_tokens or 0), cache_write=cache_write_tokens,
+            cache_write_1h=cache_write_1h_tokens, cache_read=cache_read_tokens),
     )
     calls = _current.get()
     if calls is not None:
@@ -56,7 +89,35 @@ def estimate_tokens(value: Any) -> int:
 def observe(model: str = "unknown", *, purpose: str = "app") -> Callable:
     """Decorator. If the function returns ``(output, {"input_tokens": n, "output_tokens": m})`` the
     usage is recorded; otherwise tokens are estimated from the text."""
+    def record(result: Any, error: str | None, start: float, args: tuple, kwargs: dict[str, Any]) -> None:
+        usage: dict[str, Any] = {}
+        output = result
+        if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
+            output, usage = result
+        prompt = args[0] if args else kwargs
+        record_call(
+            model=model, prompt=prompt, output=output,
+            input_tokens=usage.get("input_tokens") or estimate_tokens(prompt),
+            output_tokens=usage.get("output_tokens") or estimate_tokens(output),
+            latency_ms=(time.perf_counter() - start) * 1000, purpose=purpose, error=error)
+
     def deco(fn: Callable) -> Callable:
+        if inspect.iscoroutinefunction(fn):
+            @functools.wraps(fn)
+            async def inner_async(*args: Any, **kwargs: Any) -> Any:
+                start = time.perf_counter()
+                error = None
+                result: Any = None
+                try:
+                    result = await fn(*args, **kwargs)
+                    return result
+                except Exception as exc:
+                    error = f"{type(exc).__name__}: {exc}"
+                    raise
+                finally:
+                    record(result, error, start, args, kwargs)
+            return inner_async
+
         @functools.wraps(fn)
         def inner(*args: Any, **kwargs: Any) -> Any:
             start = time.perf_counter()
@@ -69,31 +130,35 @@ def observe(model: str = "unknown", *, purpose: str = "app") -> Callable:
                 error = f"{type(exc).__name__}: {exc}"
                 raise
             finally:
-                usage: dict[str, Any] = {}
-                output = result
-                if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
-                    output, usage = result
-                prompt = args[0] if args else kwargs
-                record_call(
-                    model=model, prompt=prompt, output=output,
-                    input_tokens=usage.get("input_tokens") or estimate_tokens(prompt),
-                    output_tokens=usage.get("output_tokens") or estimate_tokens(output),
-                    latency_ms=(time.perf_counter() - start) * 1000, purpose=purpose, error=error,
-                )
+                record(result, error, start, args, kwargs)
         return inner
     return deco
 
 
+# What a capped client may still expose untouched: settings, and calls that cost nothing.
+_FREE = {"api_key", "auth_token", "base_url", "close", "count_tokens", "default_headers", "is_closed", "max_retries",
+         "models", "organization", "project", "timeout"}
+
+
 class _Proxy:
-    def __init__(self, target: Any, patched: dict[str, Callable]):
+    """Forwards to ``target`` except for the patched names. ``guarded`` (a spend cap is set) refuses every other
+    callable or resource, so no route around the cap exists."""
+
+    def __init__(self, target: Any, patched: dict[str, Any], guarded: bool = False):
         object.__setattr__(self, "_target", target)
         object.__setattr__(self, "_patched", patched)
+        object.__setattr__(self, "_guarded", guarded)
 
     def __getattr__(self, name: str) -> Any:
         patched = object.__getattribute__(self, "_patched")
         if name in patched:
             return patched[name]
-        return getattr(object.__getattribute__(self, "_target"), name)
+        value = getattr(object.__getattribute__(self, "_target"), name)
+        if (object.__getattribute__(self, "_guarded") and not name.startswith("_") and name not in _FREE
+                and (callable(value) or hasattr(value, "__dict__"))):
+            raise UntrackedCall(f"`{name}` is not covered by the spend cap, so it is refused on a capped client; "
+                                "use messages.create, messages.stream or chat.completions.create")
+        return value
 
 
 def _wrap_namespace(obj: Any, name: str, cap: "SpendCap | None" = None) -> Any:
@@ -105,7 +170,20 @@ def _wrap_namespace(obj: Any, name: str, cap: "SpendCap | None" = None) -> Any:
             patched["stream"] = _traced_stream_manager(obj.stream, ANTHROPIC, cap)
     if name == "completions" and hasattr(obj, "create"):
         patched["create"] = _traced(obj.create, OPENAI, cap)
-    return _Proxy(obj, patched)
+    if hasattr(obj, "parse"):  # structured output: does not go through `create`
+        patched["parse"] = _traced(obj.parse, ANTHROPIC if name == "messages" else OPENAI, cap)
+    return _Proxy(obj, patched, guarded=cap is not None)
+
+
+def _rewrapped(client: Any, wrap: Callable[[Any], Any]) -> dict[str, Any]:
+    """``with_options`` and ``copy`` return a new client, which must stay traced and capped."""
+    def again(method: Callable) -> Callable:
+        return functools.wraps(method)(lambda *args, **kwargs: wrap(method(*args, **kwargs)))
+    return {name: again(getattr(client, name)) for name in ("with_options", "copy") if hasattr(client, name)}
+
+
+# Request fields that count towards input tokens.
+_BILLED_AS_INPUT = {"system", "messages", "tools", "functions", "output_config", "output_format", "response_format"}
 
 
 class _Reservation:
@@ -119,7 +197,8 @@ class _Reservation:
         max_tokens = kwargs.get("max_tokens") or kwargs.get("max_completion_tokens")
         if not max_tokens:
             raise BudgetExceeded("a capped call must set max_tokens, so its worst-case cost is known")
-        self.ticket = cap.reserve(worst_case_cost(model, _prompt_of(kwargs), max_tokens))
+        sent = {k: v for k, v in kwargs.items() if k in _BILLED_AS_INPUT}
+        self.ticket = cap.reserve(worst_case_cost(model, sent, max_tokens * (kwargs.get("n") or 1)))
 
     def settle(self, actual: float | None) -> None:
         """Replace the reservation with the real cost. Unknown (failed call): keep the worst case."""
@@ -138,6 +217,7 @@ class _Accumulator:
         self.text: list[str] = []
         self.input_tokens = 0
         self.output_tokens = 0
+        self.cache: dict[str, int] = {}
         self.done = False
 
     def feed(self, event: Any) -> None:
@@ -149,13 +229,14 @@ class _Accumulator:
         self.done = True
         if final is not None:  # a complete message snapshot is better than what we saw
             self.input_tokens, self.output_tokens = self.provider.usage(final)
+            self.cache = _cache_tokens(final)
             self.text = [self.provider.text(final)]
             self.model = getattr(final, "model", None) or self.model
         output = "".join(self.text)
         call = record_call(model=self.model, prompt=self.prompt, output=output, error=error,
                            input_tokens=self.input_tokens or (estimate_tokens(self.prompt) if output else 0),
                            output_tokens=self.output_tokens or estimate_tokens(output),
-                           latency_ms=(time.perf_counter() - self.start) * 1000)
+                           latency_ms=(time.perf_counter() - self.start) * 1000, **self.cache)
         # Usage reported by the provider is exact; without it (or after an error) keep the worst case.
         exact = bool(self.input_tokens and self.output_tokens) and error is None
         self.reservation.settle(call.cost_usd if exact else None)
@@ -220,6 +301,7 @@ def _traced(fn: Callable, provider: "_ProviderShape", cap: "SpendCap | None" = N
     """Trace ``create``: plain responses, ``stream=True`` responses, and async clients (awaitable results)."""
     @functools.wraps(fn)
     def inner(*args: Any, **kwargs: Any) -> Any:
+        _check_cancelled()
         start = time.perf_counter()
         model = kwargs.get("model", "unknown")
         prompt = _prompt_of(kwargs)
@@ -236,7 +318,7 @@ def _traced(fn: Callable, provider: "_ProviderShape", cap: "SpendCap | None" = N
             tokens_in, tokens_out = provider.usage(response)
             call = record_call(model=getattr(response, "model", None) or model, prompt=prompt,
                                output=provider.text(response), input_tokens=tokens_in, output_tokens=tokens_out,
-                               latency_ms=(time.perf_counter() - start) * 1000)
+                               latency_ms=(time.perf_counter() - start) * 1000, **_cache_tokens(response))
             reservation.settle(call.cost_usd if (tokens_in or tokens_out) else None)
             return response
 
@@ -290,6 +372,7 @@ class _TracedStreamManager:
 def _traced_stream_manager(fn: Callable, provider: "_ProviderShape", cap: "SpendCap | None" = None) -> Callable:
     @functools.wraps(fn)
     def inner(*args: Any, **kwargs: Any) -> Any:
+        _check_cancelled()
         reservation = _Reservation(cap, kwargs)
         acc = _Accumulator(provider, kwargs.get("model", "unknown"), _prompt_of(kwargs), time.perf_counter(),
                            reservation)
@@ -305,6 +388,16 @@ def _traced_stream_manager(fn: Callable, provider: "_ProviderShape", cap: "Spend
 def _anthropic_usage(r: Any) -> tuple[int, int]:
     u = getattr(r, "usage", None)
     return int(getattr(u, "input_tokens", 0) or 0), int(getattr(u, "output_tokens", 0) or 0)
+
+
+def _cache_tokens(r: Any) -> dict[str, int]:
+    """Anthropic reports cached prompt tokens apart from ``input_tokens``. (OpenAI's are inside ``prompt_tokens``
+    and are priced as normal input, which overstates rather than hides their cost.)"""
+    u = getattr(r, "usage", None)
+    written = int(getattr(u, "cache_creation_input_tokens", 0) or 0)
+    hour = int(getattr(getattr(u, "cache_creation", None), "ephemeral_1h_input_tokens", 0) or 0)
+    return {"cache_write_tokens": max(0, written - hour), "cache_write_1h_tokens": hour,
+            "cache_read_tokens": int(getattr(u, "cache_read_input_tokens", 0) or 0)}
 
 
 def _anthropic_text(r: Any) -> str:
@@ -327,6 +420,7 @@ def _anthropic_feed(acc: _Accumulator, event: Any) -> None:
         message = getattr(event, "message", None)
         acc.model = getattr(message, "model", None) or acc.model
         acc.input_tokens = int(getattr(getattr(message, "usage", None), "input_tokens", 0) or 0)
+        acc.cache = _cache_tokens(message)
     elif kind == "content_block_delta":
         acc.text.append(getattr(getattr(event, "delta", None), "text", "") or "")
     elif kind == "message_delta":
@@ -355,13 +449,19 @@ OPENAI = _ProviderShape(_openai_usage, _openai_text, _openai_feed)
 def wrap_anthropic(client: Any, cap: "SpendCap | None" = None) -> Any:
     """Return a client (``Anthropic`` or ``AsyncAnthropic``) whose ``messages.create`` (including
     ``stream=True``) and ``messages.stream`` calls are recorded with real token usage. With ``cap``, a call
-    that could take the day's spend over the cap raises ``BudgetExceeded`` instead of being sent."""
-    return _Proxy(client, {"messages": _wrap_namespace(client.messages, "messages", cap)})
+    that could take the day's spend over the cap raises ``BudgetExceeded`` instead of being sent, and the parts
+    of the client the cap cannot cover (batches, raw requests, ...) raise ``UntrackedCall``."""
+    patched: dict[str, Any] = {"messages": _wrap_namespace(client.messages, "messages", cap)}
+    beta = getattr(client, "beta", None)
+    if hasattr(beta, "messages"):
+        patched["beta"] = _Proxy(beta, {"messages": _wrap_namespace(beta.messages, "messages", cap)}, cap is not None)
+    patched.update(_rewrapped(client, lambda c: wrap_anthropic(c, cap)))
+    return _Proxy(client, patched, guarded=cap is not None)
 
 
 def wrap_openai(client: Any, cap: "SpendCap | None" = None) -> Any:
     """Return a client (``OpenAI`` or ``AsyncOpenAI``) whose ``chat.completions.create`` calls, streamed or not,
     are recorded. Streams report usage only with ``stream_options={"include_usage": True}``; otherwise tokens
     are estimated from the text."""
-    chat = _Proxy(client.chat, {"completions": _wrap_namespace(client.chat.completions, "completions", cap)})
-    return _Proxy(client, {"chat": chat})
+    chat = _Proxy(client.chat, {"completions": _wrap_namespace(client.chat.completions, "completions", cap)}, cap is not None)
+    return _Proxy(client, {"chat": chat, **_rewrapped(client, lambda c: wrap_openai(c, cap))}, guarded=cap is not None)

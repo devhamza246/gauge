@@ -1,5 +1,4 @@
 """The dashboard's "run it yourself" feature: shared allowance, bring-your-own-key, limits, key hygiene."""
-import json
 import subprocess
 import sys
 import threading
@@ -155,8 +154,8 @@ def test_reservations_in_flight_count_across_instances_and_expire(tmp_path):
     assert b.remaining == pytest.approx(0.3)
     with pytest.raises(BudgetExceeded):
         b.reserve(0.5)
-    time.sleep(0.3)                                                  # the holder crashed: its hold lapses
-    assert b.remaining == pytest.approx(1.0)
+    time.sleep(0.3)                                                  # the holder crashed: its hold is booked as spent
+    assert b.remaining == pytest.approx(0.3) and b.spent_today == pytest.approx(0.7)
 
 
 def test_concurrent_reservations_never_exceed_the_cap(tmp_path):

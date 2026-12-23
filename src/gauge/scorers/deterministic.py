@@ -20,6 +20,14 @@ def _result(ctx: ScoreContext, passed: bool, reason: str, score: float | None = 
                        reason=reason, required=ctx.spec.required)
 
 
+def _values(ctx: ScoreContext) -> list[Any]:
+    """`values` as a list: a single value written without brackets is one value, not a list of letters."""
+    values = ctx.params.get("values")
+    if values is None:
+        return []
+    return list(values) if isinstance(values, (list, tuple, set)) else [values]
+
+
 @register("exact_match")
 def exact_match(case: Case, output: Any, ctx: ScoreContext) -> ScoreResult:
     if case.expected is None:
@@ -35,7 +43,7 @@ def exact_match(case: Case, output: Any, ctx: ScoreContext) -> ScoreResult:
 
 @register("contains")
 def contains(case: Case, output: Any, ctx: ScoreContext) -> ScoreResult:
-    needles = ctx.params.get("values") or ([case.expected] if case.expected is not None else [])
+    needles = _values(ctx) or ([case.expected] if case.expected is not None else [])
     if not needles:
         return _result(ctx, False, "nothing to look for: set `values` or the case `expected`")
     haystack = _text(output)
@@ -52,7 +60,7 @@ def contains(case: Case, output: Any, ctx: ScoreContext) -> ScoreResult:
 
 @register("not_contains")
 def not_contains(case: Case, output: Any, ctx: ScoreContext) -> ScoreResult:
-    banned = ctx.params.get("values") or []
+    banned = _values(ctx)
     haystack = _text(output).lower()
     hits = [b for b in banned if str(b).lower() in haystack]
     return _result(ctx, not hits, "clean" if not hits else f"contains forbidden {hits}")
@@ -92,6 +100,10 @@ def field_match(case: Case, output: Any, ctx: ScoreContext) -> ScoreResult:
     if not isinstance(output, dict) or not isinstance(case.expected, dict):
         return _result(ctx, False, "field_match needs a dict output and a dict `expected`")
     fields = ctx.params.get("fields") or list(case.expected)
+    unlabelled = [f for f in fields if f not in case.expected]
+    if unlabelled:  # comparing nothing with nothing would count as a match
+        raise ValueError(f"field_match: case {case.id!r} has no expected value for {unlabelled}; "
+                         "check `fields` for a typo, or set the field to null in `expected`")
     wrong = [f for f in fields if output.get(f) != case.expected.get(f)]
     score = (len(fields) - len(wrong)) / len(fields) if fields else 0.0
     ok = score >= float(ctx.params.get("threshold", 1.0))
