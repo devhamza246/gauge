@@ -45,10 +45,33 @@ jobs:
           config: examples/support_bot/gauge.yml
           baseline: examples/support_bot/gauge-baseline.json
 
+  # Production stores runs in Postgres; the rest of the suite uses SQLite.
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: testadmin
+        ports: ["55435:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      GAUGE_TEST_PG: postgresql://postgres:testadmin@127.0.0.1:55435/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[server,dev]"
+      - run: pytest -q tests/test_postgres.py
+
   # Builds the Dockerfile (the only place CI exercises it), scans it, and on main pushes the scanned image
   # tagged with the commit SHA. The server pulls that exact tag instead of building (homelab pull-deploy-gauge.sh).
   image:
     name: Image (build, Trivy scan, push)
+    needs: [tests, eval-gate, postgres]  # an image that can be deployed has passed everything
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

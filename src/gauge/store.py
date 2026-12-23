@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, select
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, func, or_, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 from .models import CaseResult, RunResult, RunSummary, Thresholds
@@ -53,6 +53,18 @@ class CaseRow(Base):
     run: Mapped[RunRow] = relationship(back_populates="cases")
 
 
+def run_time(started_at: str | None) -> datetime:
+    """When a run happened, by its own clock but never later than now: the newest run is the baseline, so a
+    wrong clock must not pin one in the future. Raises ValueError for an unreadable date."""
+    now = datetime.now(timezone.utc)
+    if not started_at:
+        return now
+    started = datetime.fromisoformat(started_at)
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return min(started, now)
+
+
 class Store:
     def __init__(self, url: str = "sqlite:///gauge.db"):
         if url.startswith("postgresql://"):
@@ -66,7 +78,7 @@ class Store:
 
     def save(self, run: RunResult) -> str:
         s = run.summary
-        created = datetime.fromisoformat(run.started_at) if run.started_at else datetime.now(timezone.utc)
+        created = run_time(run.started_at)
         row = RunRow(
             suite=run.suite, commit=run.commit, branch=run.branch, pr=run.pr, message=run.message,
             source=run.source, created_at=created, total=s.total, passed=s.passed, pass_rate=s.pass_rate,
@@ -80,6 +92,17 @@ class Store:
             session.add(row)
             session.commit()
             return row.id
+
+    def find(self, run: RunResult) -> str | None:
+        """The id of this very run if it is already stored (an upload that was retried)."""
+        if not run.started_at:
+            return None
+        query = select(RunRow.id).where(
+            RunRow.suite == run.suite, RunRow.created_at == run_time(run.started_at), RunRow.total == run.summary.total,
+            RunRow.commit.is_(None) if run.commit is None else RunRow.commit == run.commit,
+            RunRow.branch.is_(None) if run.branch is None else RunRow.branch == run.branch)
+        with self.session() as session:
+            return session.scalars(query.limit(1)).first()
 
     @staticmethod
     def to_result(row: RunRow, with_cases: bool = True) -> RunResult:
@@ -105,7 +128,9 @@ class Store:
         query = select(RunRow).order_by(RunRow.created_at.desc()).limit(limit)
         if suite:
             query = query.where(RunRow.suite == suite)
-        if branch:
+        if branch == "":  # runs with no branch recorded
+            query = query.where(or_(RunRow.branch.is_(None), RunRow.branch == ""))
+        elif branch is not None:
             query = query.where(RunRow.branch == branch)
         with self.session() as session:
             return list(session.scalars(query))
@@ -113,6 +138,12 @@ class Store:
     def suites(self) -> list[str]:
         with self.session() as session:
             return sorted(session.scalars(select(RunRow.suite).distinct()))
+
+    def branches(self, suite: str) -> list[str]:
+        """Every branch with a run of this suite; "" stands for runs with no branch recorded."""
+        with self.session() as session:
+            return sorted(session.scalars(
+                select(func.coalesce(RunRow.branch, "")).where(RunRow.suite == suite).distinct()))
 
     def baseline(self, suite: str, branch: str = "main") -> RunRow | None:
         rows = self.list_runs(suite=suite, branch=branch, limit=1)

@@ -64,10 +64,10 @@ daily cap in USD. Before each call is sent it reserves the worst case (all of `m
 the input at one token per 3 characters) and raises `BudgetExceeded` if that could cross the cap; the reservation
 is then replaced by the real cost. Spend is kept per UTC day in the ledger, so a restart does not reset it. A reservation whose call never reported back is booked at its worst case, and the parts of a client the cap cannot cover (batches, raw requests) raise `UntrackedCall`. Cases the
 cap stops are reported as *not evaluated*, never as quality failures. The ledger is locked per access, so several
-processes (the daily run and the dashboard) share one cap safely.
+processes (the daily run and the dashboard) share one cap safely. `hold_back=` keeps part of it for the other process.
 
 **Run it yourself.** On the `support-bot-live` suite the dashboard has a "Run it yourself, live" panel: it runs the 20
-tickets on Claude Haiku 5.5 on demand, either from the shared daily allowance (2 runs per visitor per day; visitors
+tickets on Claude Haiku 5.5 on demand, either from the shared daily allowance (2 runs per visitor per day, with 30% of the cap kept for the daily run; visitors
 are told apart by a salted hash of their IP, the address itself is not kept) or with the visitor's own Anthropic
 key. A pasted key is used for that one run only: it is held in memory while the run lasts, is not written to the
 ledger, a result, a trace or a log, is scrubbed from any error text, and the run does not touch the shared cap.
@@ -94,13 +94,13 @@ docker compose --env-file .env up -d --build
 gauge ci --server https://your-gauge-host --token "$GAUGE_TOKEN"
 ```
 
-`POST /api/runs` needs the bearer token. Reads need it too unless you set `GAUGE_PUBLIC_READ=1`: stored runs hold full prompts and outputs. (The Streamlit dashboard reads the database directly; put it behind your own auth if the data is private.)
+`POST /api/runs` needs the bearer token. Reads need it too, or the optional read-only `GAUGE_READ_TOKEN`, unless you set `GAUGE_PUBLIC_READ=1`: stored runs hold full prompts and outputs. (The Streamlit dashboard reads the database directly; put it behind your own auth if the data is private.)
 
 ## What is and is not proven here
 
 Honest status, so you can weigh the claims:
 
-- **Tested:** 85 tests, run on Linux and Windows in CI, cover the scorers, judge cassettes, runner and timeouts, tracing (streamed and async), the spend cap and the run-it-yourself panel, regression logic, storage, API auth and the CLI,
+- **Tested:** the test suite, run on Linux and Windows in CI (storage also on PostgreSQL), covers the scorers, judge cassettes, runner and timeouts, tracing (streamed and async), the spend cap and the run-it-yourself panel, regression logic, storage, API auth and the CLI,
   including a degrade-the-prompt run that must fail the gate.
 - **The CI example uses a simulated model.** `examples/support_bot` runs a deterministic keyword "LLM" so the CI gate
   and the failing-PR demo are free and reproducible.

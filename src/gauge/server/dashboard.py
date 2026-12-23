@@ -48,12 +48,11 @@ with st.sidebar:
     tour_button()
     # Land on the real-model suite when there is one: it is the one with the live "run it yourself" panel.
     suite = st.selectbox("Suite", suites, index=suites.index("support-bot-live") if "support-bot-live" in suites else 0)
-    rows_all = store.list_runs(suite=suite, limit=300)
-    branches = sorted({r.branch or "(none)" for r in rows_all})
-    branch = st.selectbox("Branch", ["(all)"] + branches, index=(["(all)"] + branches).index("main") if "main" in branches else 0)
+    branches = ["(all)"] + [b or "(none)" for b in store.branches(suite)]
+    branch = st.selectbox("Branch", branches, index=branches.index("main") if "main" in branches else 0)
     st.caption("Reads from the Gauge database; uploads need an ingest token.")
 
-rows = [r for r in rows_all if branch == "(all)" or (r.branch or "(none)") == branch]
+rows = store.list_runs(suite=suite, branch={"(all)": None, "(none)": ""}.get(branch, branch), limit=300)
 if not rows:
     st.warning("No runs for this selection.")
     st.stop()
@@ -88,7 +87,8 @@ st.dataframe(
     })
 
 st.subheader("Failing cases and traces")
-options = {f"{r['commit']} · {r['when']:%Y-%m-%d %H:%M} · {r['pass rate']:.1%}": r["id"] for _, r in df.sort_values("when", ascending=False).iterrows()}
+# The run number keeps labels unique: two runs can share a commit, minute and pass rate.
+options = {f"#{r['run #']} · {r['commit']} · {r['when']:%Y-%m-%d %H:%M} · {r['pass rate']:.1%}": r["id"] for _, r in df.sort_values("when", ascending=False).iterrows()}
 chosen = st.selectbox("Run", list(options))
 run = Store.to_result(store.get(options[chosen]))
 failing = [c for c in run.cases if not c.passed]
