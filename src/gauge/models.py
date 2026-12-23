@@ -1,7 +1,7 @@
 """Data models shared by the runner, scorers, storage and server."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -126,8 +126,9 @@ class RunResult(BaseModel):
     started_at: str | None = None
     source: str = "gauge"
     # Where the run happened ("github-actions" or "local"). Latency is only compared between runs from the
-    # same environment; None (unknown, e.g. a run read back from the server) is compared as before.
+    # same environment; None (unknown, e.g. an older stored run) is compared with any.
     environment: str | None = None
+    gate: Literal["passed", "failed"] | None = None  # the verdict of `gauge ci`; None if the run was not gated
     summary: RunSummary = Field(default_factory=RunSummary)
     thresholds: Thresholds = Field(default_factory=Thresholds)
     cases: list[CaseResult] = Field(default_factory=list)

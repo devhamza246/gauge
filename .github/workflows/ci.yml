@@ -65,7 +65,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[server,dev]"
-      - run: pytest -q tests/test_postgres.py
+      - run: pytest -q tests/test_postgres.py tests/test_migrations.py
 
   # Builds the Dockerfile (the only place CI exercises it), scans it, and on main pushes the scanned image
   # tagged with the commit SHA. The server pulls that exact tag instead of building (homelab pull-deploy-gauge.sh).

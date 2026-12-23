@@ -138,6 +138,7 @@ def cmd_ci(args: argparse.Namespace) -> int:
     elif args.server:
         baseline = _fetch_baseline(args.server, args.token, run.suite, args.base_branch)
     verdict = compare(run, baseline)
+    run.gate = "passed" if verdict.passed else "failed"
     text = render_markdown(run, verdict)
     print(text)
     if args.md:

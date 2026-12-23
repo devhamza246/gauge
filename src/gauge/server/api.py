@@ -48,6 +48,7 @@ def _summary(row: RunRow) -> dict:
         "total": row.total, "passed": row.passed, "pass_rate": row.pass_rate, "cost_usd": row.cost_usd,
         "judge_cost_usd": row.judge_cost_usd, "latency_p50_ms": row.latency_p50_ms,
         "latency_p95_ms": row.latency_p95_ms, "duration_s": row.duration_s,
+        "environment": row.environment, "gate": row.gate,
     }
 
 
@@ -66,7 +67,7 @@ def _check_upload(run: RunResult) -> None:
         reject("a run needs at least one case")
     if not run.suite.strip():
         reject("a run needs a suite name")
-    for name in ("suite", "commit", "branch", "pr", "source"):
+    for name in ("suite", "commit", "branch", "pr", "source", "environment"):
         limit = RunRow.__table__.c[name].type.length
         if len(getattr(run, name) or "") > limit:
             reject(f"`{name}` is longer than {limit} characters")

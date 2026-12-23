@@ -92,6 +92,8 @@ cp .env.example .env              # set POSTGRES_PASSWORD and GAUGE_TOKEN
 docker compose --env-file .env up -d --build
 # CI uploads runs and fetches the main baseline:
 gauge ci --server https://your-gauge-host --token "$GAUGE_TOKEN"
+# the baseline is the newest main run that did not fail its gate; to accept a new, lower level on purpose, from main:
+gauge run --server https://your-gauge-host --token "$GAUGE_TOKEN"
 ```
 
 `POST /api/runs` needs the bearer token. Reads need it too, or the optional read-only `GAUGE_READ_TOKEN`, unless you set `GAUGE_PUBLIC_READ=1`: stored runs hold full prompts and outputs. (The Streamlit dashboard reads the database directly; put it behind your own auth if the data is private.)

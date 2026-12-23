@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, func, or_, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
+from .migrations import upgrade
 from .models import CaseResult, RunResult, RunSummary, Thresholds
 
 
@@ -36,6 +37,8 @@ class RunRow(Base):
     duration_s: Mapped[float] = mapped_column(Float, default=0.0)
     errors: Mapped[int] = mapped_column(Integer, default=0)
     thresholds: Mapped[dict] = mapped_column(JSON, default=dict)
+    environment: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    gate: Mapped[str | None] = mapped_column(String(10), nullable=True)
     cases: Mapped[list["CaseRow"]] = relationship(back_populates="run", cascade="all, delete-orphan")
 
 
@@ -70,7 +73,7 @@ class Store:
         if url.startswith("postgresql://"):
             url = url.replace("postgresql://", "postgresql+psycopg://", 1)
         self.engine = create_engine(url, future=True, pool_pre_ping=True)
-        Base.metadata.create_all(self.engine)
+        upgrade(self.engine)
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
 
     def session(self) -> Session:
@@ -84,7 +87,8 @@ class Store:
             source=run.source, created_at=created, total=s.total, passed=s.passed, pass_rate=s.pass_rate,
             cost_usd=s.cost_usd, judge_cost_usd=s.judge_cost_usd, input_tokens=s.input_tokens,
             output_tokens=s.output_tokens, latency_p50_ms=s.latency_p50_ms, latency_p95_ms=s.latency_p95_ms,
-            duration_s=s.duration_s, errors=s.errors, thresholds=run.thresholds.model_dump())
+            duration_s=s.duration_s, errors=s.errors, thresholds=run.thresholds.model_dump(),
+            environment=run.environment, gate=run.gate)
         row.cases = [CaseRow(case_id=c.case_id, passed=c.passed, score=c.score, latency_ms=c.latency_ms,
                              cost_usd=c.cost_usd, error=c.error, data=c.model_dump(mode="json"))
                      for c in run.cases]
@@ -108,7 +112,7 @@ class Store:
     def to_result(row: RunRow, with_cases: bool = True) -> RunResult:
         return RunResult(
             suite=row.suite, commit=row.commit, branch=row.branch, pr=row.pr, message=row.message,
-            started_at=row.created_at.isoformat(), source=row.source,
+            started_at=row.created_at.isoformat(), source=row.source, environment=row.environment, gate=row.gate,
             summary=RunSummary(
                 total=row.total, passed=row.passed, failed=row.total - row.passed, errors=row.errors,
                 pass_rate=row.pass_rate, cost_usd=row.cost_usd, judge_cost_usd=row.judge_cost_usd,
@@ -146,7 +150,10 @@ class Store:
                 select(func.coalesce(RunRow.branch, "")).where(RunRow.suite == suite).distinct()))
 
     def baseline(self, suite: str, branch: str = "main") -> RunRow | None:
-        rows = self.list_runs(suite=suite, branch=branch, limit=1)
-        if not rows:
-            return None
-        return self.get(rows[0].id)
+        """The newest run on the branch that did not fail its gate, so a regression that reached main is still
+        reported by the next run. If every run failed, the newest one: comparing with it beats comparing with nothing."""
+        query = (select(RunRow.id).where(RunRow.suite == suite, RunRow.branch == branch)
+                 .order_by(func.coalesce(RunRow.gate, "") == "failed", RunRow.created_at.desc()).limit(1))
+        with self.session() as session:
+            run_id = session.scalars(query).first()
+        return self.get(run_id) if run_id else None
