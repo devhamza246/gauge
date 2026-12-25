@@ -227,11 +227,13 @@ docker exec -it gauge-postgres psql -U gauge -c '\password gauge'
 Give the script the full 40-character SHA of an older commit on `main` (`git -C /mnt/Data/Github/gauge log --format='%H %s' -10`):
 
 ```bash
+cd /mnt/Data/Github/homelab
 ./scripts/pull-deploy-gauge.sh /mnt/Data/Github/gauge <FULL_COMMIT_SHA>
 ```
 
 - The database is **not** rolled back. Migrations only add to it, so the previous version keeps working on the newer database.
 - Commits before 2026-12-20 (`ac3e06a`) have no image in the registry.
+- Commits before `480dd2d` do not start without an Anthropic key. If you have none, add `ANTHROPIC_API_KEY=unused` to `.env` for the rollback and remove it when you return to a newer version.
 - `GAUGE_IMAGE_MODE=build` in front of the command builds on the server instead of downloading ⚠️.
 - To stop Gauge and keep its data: `docker compose --env-file .env --profile live down` in its folder. Never add `-v`: that deletes the runs.
 
