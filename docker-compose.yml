@@ -1,5 +1,6 @@
 # Self-hosted Gauge: Postgres + ingest API + Streamlit dashboard.
 #   cp .env.example .env   (set POSTGRES_PASSWORD and GAUGE_TOKEN)
+#   docker network create ingress_default   (once)
 #   docker compose --env-file .env up -d --build
 # All three services run one image. CI pushes it as ghcr.io/devhamza246/gauge-app:<commit sha>; the server
 # deploy sets GAUGE_IMAGE_TAG and pulls it. Without it, `up --build` tags a local build.
@@ -85,7 +86,8 @@ services:
     restart: unless-stopped
     command: ["python", "/app/examples/support_live/run_daily.py"]
     environment:
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env for the live profile}
+      # Not `:?`: Compose checks that for every service, even when the profile is off, so nothing would start without a key.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GAUGE_SERVER: http://api:8000
       GAUGE_TOKEN: ${GAUGE_TOKEN}
       GAUGE_LIVE_DAILY_CAP_USD: ${GAUGE_LIVE_DAILY_CAP_USD:-0.01}

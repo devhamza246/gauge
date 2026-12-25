@@ -87,16 +87,153 @@ gauge serve      run the ingest/query API
 
 ## Self-hosting
 
+On any machine with Docker (this repository's own server: [Deploy on a new server](#deploy-on-a-new-server)):
+
 ```bash
-cp .env.example .env              # set POSTGRES_PASSWORD and GAUGE_TOKEN
-docker compose --env-file .env up -d --build
-# CI uploads runs and fetches the main baseline:
+docker network create ingress_default   # once; the compose file expects it, for a reverse proxy
+cp .env.example .env                    # set POSTGRES_PASSWORD and GAUGE_TOKEN
+docker compose --env-file .env up -d --build --wait
+```
+
+The dashboard is then at `http://127.0.0.1:8811` and the API at `http://127.0.0.1:8810`. CI uploads runs and fetches the main baseline:
+
+```bash
 gauge ci --server https://your-gauge-host --token "$GAUGE_TOKEN"
 # the baseline is the newest main run that did not fail its gate; to accept a new, lower level on purpose, from main:
 gauge run --server https://your-gauge-host --token "$GAUGE_TOKEN"
 ```
 
 `POST /api/runs` needs the bearer token. Reads need it too, or the optional read-only `GAUGE_READ_TOKEN`, unless you set `GAUGE_PUBLIC_READ=1`: stored runs hold full prompts and outputs. (The Streamlit dashboard reads the database directly; put it behind your own auth if the data is private.)
+
+## Deploy on a new server
+
+How [gauge.hamzacodes.dev](https://gauge.hamzacodes.dev) is set up. It builds on the main server guide, the README of the private repository
+[`homelab`](https://github.com/devhamza246/homelab#set-up-a-new-server), called "homelab" below. Do the steps in order.
+
+| Mark | Meaning |
+|---|---|
+| ✅ | Run on an empty Docker machine on 2026-12-25 with made-up secrets |
+| ⚠️ | Not tested on a clean machine. Written from the scripts and settings |
+
+### 1. Before you start ⚠️
+
+- Homelab steps 1 to 8 are done: Docker, the login to `ghcr.io`, the shared network `ingress_default`, nginx and the Cloudflare tunnel.
+- The tunnel has a route for `gauge.hamzacodes.dev` (homelab step 8). The nginx file for it is already in homelab.
+- Gauge needs no other app.
+- Optional: an Anthropic API key from [platform.claude.com](https://platform.claude.com/settings/keys), only for the daily run on a real model and the free
+  "Run it yourself" allowance. It costs money, limited to $0.01 per day by default.
+
+### 2. Get the code ✅
+
+```bash
+git clone https://github.com/devhamza246/gauge.git /mnt/Data/Github/gauge
+cd /mnt/Data/Github/gauge
+```
+
+Keep this path: homelab's `projects/gauge.conf` points to it. Do not edit files here, because a deploy refuses a checkout with local changes (`.env` is ignored by Git and is fine).
+
+### 3. Settings ✅
+
+**Moving from an old server?** Copy its `.env` instead (then `chmod 600 .env`): the database password must match the data. Otherwise this writes a new one with random secrets:
+
+```bash
+(umask 077; cat > .env <<S
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+GAUGE_TOKEN=$(openssl rand -hex 32)
+S
+)
+```
+
+To switch on the daily run, open `.env` in an editor and add `COMPOSE_PROFILES=live` and `ANTHROPIC_API_KEY=` followed by the key.
+
+Every setting that `docker-compose.yml` reads from `.env`:
+
+| Setting | Required | What it is |
+|---|---|---|
+| `POSTGRES_PASSWORD` | yes | Database password. Letters and digits only, because it becomes part of a URL. Used when the database is first created; [changing it later](#7-later-deploys-and-changes) takes one more step |
+| `GAUGE_TOKEN` | yes | Token that uploads runs, and reads them. Projects that upload to this server need the same value |
+| `GAUGE_READ_TOKEN` | no, empty | Second token that can read runs but not upload. Make it with `openssl rand -hex 32` |
+| `GAUGE_PUBLIC_READ` | no, `0` | `1` lets anyone read runs through the API, with full prompts and outputs |
+| `COMPOSE_PROFILES` | no, empty | `live` starts the daily run (`gauge-live-eval`). It needs `ANTHROPIC_API_KEY`; without it every run fails and nothing is uploaded |
+| `ANTHROPIC_API_KEY` | only with `live` | Used by the daily run and the free "Run it yourself" allowance. Without it, visitors can only use their own key |
+| `GAUGE_LIVE_DAILY_CAP_USD` | no, `0.01` | Most that both may spend together per UTC day, in USD |
+| `GAUGE_LIVE_RUNS_PER_VISITOR` | no, `2` | Free runs per visitor per day |
+| `GAUGE_LIVE_AT` | no, `05:17` | Time of the daily run, in UTC |
+| `GAUGE_API_PORT`, `GAUGE_UI_PORT` | no, `8810` and `8811` | Ports on the server itself (127.0.0.1). nginx does not use them |
+
+Leave `GAUGE_IMAGE_TAG` out: the deploy script sets it. The compose file sets `GAUGE_DB`, `GAUGE_SERVER`, `GAUGE_LIVE_LEDGER` and `GAUGE_LIVE_STATE` itself.
+
+### 4. Database and data ✅
+
+| Volume | Holds | On a new server |
+|---|---|---|
+| `gauge_pgdata` | PostgreSQL 16: all runs with their traces | Created empty. The tables create and upgrade themselves when the API or dashboard starts |
+| `gauge_live-data` | Today's spend, visitor counts, runs waiting to be uploaded | Created empty |
+
+An empty server works, but past runs, including the imported Docsift and Stacklight results, exist only in the old `gauge_pgdata`. To keep them, copy both
+volumes **before step 5**: run `docker compose --env-file .env --profile live stop` in the old checkout, then use the volume commands in homelab, "Bring data from the old server".
+
+### 5. First deploy ✅
+
+From the homelab folder:
+
+```bash
+cd /mnt/Data/Github/homelab
+./scripts/pull-deploy-gauge.sh /mnt/Data/Github/gauge
+```
+
+It takes the newest commit on `main`, downloads the image that CI built and scanned for it, starts everything and waits until it is healthy. The last line is
+`Deployed gauge <commit>`. If the image cannot be downloaded it builds one on the server instead, which takes longer ⚠️.
+
+With the live profile on, the first paid run starts right away, not at `GAUGE_LIVE_AT`. This was tested without a real key, so the paid run and its upload are ⚠️.
+
+### 6. Check
+
+```bash
+./scripts/status.sh gauge                       # postgres, api and dashboard are healthy
+curl -sS http://127.0.0.1:8810/healthz          # {"status":"ok"}; this also asks the database
+curl -sS http://127.0.0.1:8811/_stcore/health   # ok
+```
+
+The three commands above are ✅. These two need the real domain and a real key ⚠️:
+
+```bash
+curl -sS https://gauge.hamzacodes.dev/healthz   # {"status":"ok"} through Cloudflare and nginx
+docker logs --tail 5 gauge-live-eval            # only with the live profile: "uploaded run ..." and "next live run at ..."
+```
+
+Open <https://gauge.hamzacodes.dev>. On an empty server it says "No runs yet". To fill it with a free sample run on the simulated model ✅:
+
+```bash
+docker exec -e GITHUB_REF_NAME=main gauge-api \
+  gauge run -c /app/examples/support_bot/gauge.yml --server http://127.0.0.1:8000 --allow-failures
+```
+
+If you made a new `GAUGE_TOKEN`, update it wherever a project uploads to this server.
+
+### 7. Later deploys and changes
+
+Gauge does not deploy itself after a merge: the repository is public, so it has no runner on the server. Once CI on `main` is green, repeat step 5 ✅.
+Run it again after a change to `.env` too; a plain `docker compose up` would look for an image called `local` and build it.
+
+To change the database password, set it in the running database first, then put the same value in `.env` and repeat step 5 ✅:
+
+```bash
+docker exec -it gauge-postgres psql -U gauge -c '\password gauge'
+```
+
+### 8. Rollback ✅
+
+Give the script the full 40-character SHA of an older commit on `main` (`git -C /mnt/Data/Github/gauge log --format='%H %s' -10`):
+
+```bash
+./scripts/pull-deploy-gauge.sh /mnt/Data/Github/gauge <FULL_COMMIT_SHA>
+```
+
+- The database is **not** rolled back. Migrations only add to it, so the previous version keeps working on the newer database.
+- Commits before 2026-12-20 (`ac3e06a`) have no image in the registry.
+- `GAUGE_IMAGE_MODE=build` in front of the command builds on the server instead of downloading ⚠️.
+- To stop Gauge and keep its data: `docker compose --env-file .env --profile live down` in its folder. Never add `-v`: that deletes the runs.
 
 ## What is and is not proven here
 
