@@ -227,6 +227,7 @@ docker exec -it gauge-postgres psql -U gauge -c '\password gauge'
 Give the script the full 40-character SHA of an older commit on `main` (`git -C /mnt/Data/Github/gauge log --format='%H %s' -10`):
 
 ```bash
+cd /mnt/Data/Github/homelab
 ./scripts/pull-deploy-gauge.sh /mnt/Data/Github/gauge <FULL_COMMIT_SHA>
 ```
 
