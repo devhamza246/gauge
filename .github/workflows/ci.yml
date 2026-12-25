@@ -81,6 +81,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A new server starts with only the required settings of .env.example.
+      - name: Compose file works with the example settings
+        run: docker compose --env-file .env.example config --quiet
+
       - name: Use Docker Hub mirror for base images
         run: |
           sudo mkdir -p /etc/docker
