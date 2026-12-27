@@ -29,7 +29,7 @@ p,li,label,[data-testid="stMarkdownContainer"]{font-family:inherit}
 [data-testid="stMarkdownContainer"] h1.g-word{font-family:"Archivo",sans-serif;padding:0;font-stretch:125%;font-weight:800;font-size:3.2rem;line-height:1.1;letter-spacing:-.02em;margin:0}
 .g-mast svg{flex:none}
 [data-testid="stMarkdownContainer"] p.g-tag{font-size:1rem;color:var(--graphite);max-width:46rem;line-height:1.35;margin:0 0 .15rem}
-[data-testid="stMarkdownContainer"] p.g-by{font-size:.9rem;color:var(--graphite);line-height:1.35;margin:.35rem 0 0}
+[data-testid="stMarkdownContainer"] p.g-by{font-size:.9rem;color:var(--graphite);line-height:1.35;margin:.35rem 0 .8rem}
 [data-testid="stMarkdownContainer"] .g-by a{display:inline-block;padding:.3rem 0;color:var(--ink);font-weight:600;text-decoration:underline;text-underline-offset:.2em}
 
 /* ---- headings: each section opens like a title block on a drawing sheet ---- */
