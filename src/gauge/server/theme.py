@@ -10,6 +10,8 @@ from html import escape
 
 import streamlit as st
 
+from gauge.server.page_head import AUTHOR_URL
+
 CSS = """
 <style>
 @font-face{font-family:"Archivo";src:url("app/static/archivo.woff2") format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}
@@ -27,6 +29,8 @@ p,li,label,[data-testid="stMarkdownContainer"]{font-family:inherit}
 [data-testid="stMarkdownContainer"] h1.g-word{font-family:"Archivo",sans-serif;padding:0;font-stretch:125%;font-weight:800;font-size:3.2rem;line-height:1.1;letter-spacing:-.02em;margin:0}
 .g-mast svg{flex:none}
 [data-testid="stMarkdownContainer"] p.g-tag{font-size:1rem;color:var(--graphite);max-width:46rem;line-height:1.35;margin:0 0 .15rem}
+[data-testid="stMarkdownContainer"] p.g-by{font-size:.9rem;color:var(--graphite);line-height:1.35;margin:.35rem 0 .8rem}
+[data-testid="stMarkdownContainer"] .g-by a{display:inline-block;padding:.3rem 0;color:var(--ink);font-weight:600;text-decoration:underline;text-underline-offset:.2em}
 
 /* ---- headings: each section opens like a title block on a drawing sheet ---- */
 [data-testid="stMainBlockContainer"] h2,[data-testid="stMainBlockContainer"] h3{font-family:"Archivo",sans-serif;font-stretch:112%;font-weight:700;
@@ -102,7 +106,7 @@ button[kind="primary"]:hover,button[data-testid="stBaseButton-primary"]:hover,bu
 @keyframes g-tape{from{transform:translateX(-100%)}to{transform:translateX(350%)}}
 .g-mast svg line{transform-box:fill-box;transform-origin:50% 100%;animation:g-tick var(--t-med) var(--ease) backwards;animation-delay:calc(var(--i,0) * 28ms + 100ms)}
 .g-mast .g-word{animation:g-rise var(--t-med) var(--ease) 120ms backwards}
-.g-tag{animation:g-rise var(--t-med) var(--ease) 220ms backwards}
+.g-tag,.g-by{animation:g-rise var(--t-med) var(--ease) 220ms backwards}
 .g-main .g-label,.g-main .g-delta{animation:g-fade var(--t-med) var(--ease) 500ms backwards}
 .g-big{animation:g-rise var(--t-slow) var(--ease) 200ms backwards}
 .g-row{animation:g-rise var(--t-med) var(--ease) backwards}
@@ -162,7 +166,8 @@ def masthead() -> None:
                        for i, x in enumerate(range(5, 43, 4)))
              + "</svg>")
     html(f'<div class="g-mast">{glyph}<h1 class="g-word">Gauge</h1></div>'
-         '<p class="g-tag">Every change is regression-tested; quality, cost and latency are visible per commit.</p>')
+         '<p class="g-tag">Every change is regression-tested; quality, cost and latency are visible per commit.</p>'
+         f'<p class="g-by">Built by <a href="{AUTHOR_URL}" target="_blank" rel="noopener">Hamza Hameed</a>, a Python backend and AI engineer.</p>')
 
 
 def money(value: float) -> str:
