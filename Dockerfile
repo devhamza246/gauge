@@ -9,6 +9,7 @@ RUN pip install --require-hashes -r requirements.lock
 COPY pyproject.toml README.md ./
 COPY src ./src
 RUN pip install --no-deps . && cp src/gauge/server/dashboard.py /app/dashboard.py && cp -r src/gauge/server/static /app/static \
+ && python -m gauge.server.page_head \
  && useradd --create-home --uid 10001 gauge && mkdir /data && chown gauge /data
 COPY examples ./examples
 COPY .streamlit ./.streamlit

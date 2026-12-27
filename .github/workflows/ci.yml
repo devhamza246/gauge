@@ -114,6 +114,9 @@ jobs:
             curl -fsS --retry 20 --retry-delay 1 --retry-all-errors "$url" || { docker logs api; docker logs ui; exit 1; }
           done
           docker exec ui python -c "from streamlit.testing.v1 import AppTest; assert not AppTest.from_file('/app/dashboard.py', default_timeout=30).run().exception"
+          # Search engines read the page before JavaScript runs.
+          curl -fsS http://127.0.0.1:8501/ | tee page.html | grep -F '<title>Gauge: regression tests for LLM apps</title>'
+          grep -F '<meta name="description"' page.html && grep -F 'href="https://hamzacodes.dev"' page.html
           docker rm -f api ui
 
       # HIGH findings are report-only; fixable CRITICAL fails the build.

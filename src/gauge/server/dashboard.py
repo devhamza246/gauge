@@ -7,12 +7,12 @@ from html import escape
 import pandas as pd
 import streamlit as st
 
-from gauge.server import theme
+from gauge.server import page_head, theme
 from gauge.server.live_ui import live_section
 from gauge.server.tour import run_tour, tour_button
 from gauge.store import Store
 
-st.set_page_config(page_title="Gauge", page_icon=":material/straighten:", layout="wide")
+st.set_page_config(page_title=page_head.TITLE, page_icon=":material/straighten:", layout="wide")
 theme.inject()
 
 
