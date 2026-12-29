@@ -16,7 +16,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: gauge
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # A folder on a fast disk, or the named volume. Copy the files before changing it (README, settings).
+      - ${POSTGRES_DATA_DIR:-pgdata}:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U gauge -d gauge"]
       interval: 5s
