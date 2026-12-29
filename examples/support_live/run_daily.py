@@ -25,6 +25,7 @@ sys.path[:0] = [str(HERE.parent)]  # makes `support_live` and `support_bot` impo
 from gauge.cli import _print_summary, _push  # noqa: E402
 from gauge.models import RunResult  # noqa: E402
 from gauge.runner import run_suite  # noqa: E402
+from gauge.server.live import report_claude  # noqa: E402
 
 
 MAX_ATTEMPTS = 4          # paid runs per day, all under the same daily cap
@@ -82,6 +83,7 @@ def run_once() -> int:
     run = run_suite(HERE / "gauge.yml")
     run.branch, run.message, run.environment = "main", f"daily live run {day} (claude-haiku-5-5)", "server"
     _print_summary(run)
+    report_claude(run)
     stopped = [c.case_id for c in run.cases if c.error_kind == "budget"]
     errors = [c for c in run.cases if c.error_kind == "app"]
     for case in errors[:5]:

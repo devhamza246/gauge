@@ -16,6 +16,7 @@ import hashlib
 import importlib.util
 import ipaddress
 import os
+import re
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ from pathlib import Path
 
 from ..budget import SpendCap
 from ..models import RunResult
+from .service_status import report, state_of
 
 SUITE = "support-bot-live"
 KEY_PREFIX = "sk-ant-"
@@ -109,6 +111,26 @@ def _scrub(run: RunResult, secret: str | None) -> None:
                 call.error = call.error.replace(secret, "[your key]")
 
 
+_API_ERROR = re.compile(r"\w+: (?:Error code: )?(\d{3})\b")   # "AuthenticationError: 401 invalid x-api-key (...)"
+
+
+def report_claude(run: RunResult) -> str | None:
+    """Tell homelab whether Claude still accepts the server's own key, and return what was told.
+    Never call this for a run on a visitor's key."""
+    state = None
+    for case in run.cases:
+        if case.error_kind == "app":
+            code = _API_ERROR.match(case.error or "")
+            problem = state_of(int(code[1]), case.error or "") if code else None
+            if problem:   # wins over answers: credit can run out halfway
+                state = problem
+                break
+        elif case.error_kind != "budget":
+            state = "ok"
+    report("claude", state)
+    return state
+
+
 def run_live(cfg: LiveConfig, ip: str, byok_key: str | None = None) -> Outcome:
     mode = "byok" if byok_key else "shared"
     ok, why = available()
@@ -166,8 +188,12 @@ def _run(cfg: LiveConfig, mode: str, key: str, capped: bool) -> Outcome:
         del client
     run.source = "visitor-run"
     _scrub(run, None if capped else key)
+    key_state = report_claude(run) if capped else None
     errors = [c for c in run.cases if c.error_kind == "app"]
     if errors and len(errors) == len(run.cases):
+        if key_state:   # the server's key, credit or model: nothing the visitor did, and nothing they can fix
+            return Outcome("unavailable", "The free live runs are not working right now. The problem is on this "
+                           "server. Paste your own key to run now.", mode)
         text = " ".join(c.error or "" for c in errors).lower()
         if "authentication" in text or "401" in text or "x-api-key" in text:
             return Outcome("bad_key", "Anthropic rejected that key. Check it is a valid, active API key.", mode)
