@@ -31,7 +31,8 @@ def test_state_of_names_only_problems_someone_must_fix(status, message, state):
 def test_report_writes_one_plain_line_and_nothing_without_a_state(capfd):
     report("claude", None)
     report("claude", "ok")
-    assert capfd.readouterr().err == 'HOMELAB_ALERT {"service": "claude", "state": "ok"}\n'
+    err = capfd.readouterr().err                                      # Windows ends the line with \\r\\n
+    assert err.endswith("\n") and err.splitlines() == ['HOMELAB_ALERT {"service": "claude", "state": "ok"}']
 
 
 @pytest.fixture
