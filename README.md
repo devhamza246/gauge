@@ -263,6 +263,9 @@ If you made a new `GAUGE_TOKEN`, update it wherever a project uploads to this se
 Gauge does not deploy itself after a merge: the repository is public, so it has no runner on the server. Once CI on `main` is green, repeat step 5 ✅.
 Run it again after a change to `.env` too; a plain `docker compose up` would look for an image called `local` and build it.
 
+If Claude refuses the server's key, the credit runs out or the model is retired, Gauge writes a `HOMELAB_ALERT` line to its log and homelab posts it to Slack
+(`#homelab-alerts`). To put in a new key, change `ANTHROPIC_API_KEY` in `.env` and repeat step 5. Visitors' own keys are never reported.
+
 To change the database password, set it in the running database first, then put the same value in `.env` and repeat step 5 ✅:
 
 ```bash
