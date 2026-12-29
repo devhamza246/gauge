@@ -10,6 +10,8 @@ results, stores them per commit and fails the pull request when quality, cost or
 from Docsift, Stacklight and other projects; the simulated example's passing `main` run and a failing PR run) ·
 [the failing demo PR](https://github.com/devhamza246/gauge/pull/1)
 
+**Putting it on a server?** Follow the [quick steps](#quick-steps).
+
 ## Quickstart
 
 ```bash
@@ -107,13 +109,49 @@ gauge run --server https://your-gauge-host --token "$GAUGE_TOKEN"
 
 ## Deploy on a new server
 
-How [gauge.hamzacodes.dev](https://gauge.hamzacodes.dev) is set up. It builds on the main server guide, the README of the private repository
-[`homelab`](https://github.com/devhamza246/homelab#set-up-a-new-server), called "homelab" below. Do the steps in order.
+### Quick steps
 
-| Mark | Meaning |
-|---|---|
-| ✅ | Run on an empty Docker machine on 2026-12-25 with made-up secrets |
-| ⚠️ | Not tested on a clean machine. Written from the scripts and settings |
+Do these in order on the server. ✅ = tested on an empty Docker machine. ⚠️ = not tested on one.
+
+1. Finish steps 1 to 8 of the [homelab guide](https://github.com/devhamza246/homelab#set-up-a-new-server) (private repository). ⚠️
+2. Download the code. ✅
+   ```bash
+   git clone https://github.com/devhamza246/gauge.git /mnt/Data/Github/gauge
+   ```
+3. Go to its folder. ✅
+   ```bash
+   cd /mnt/Data/Github/gauge
+   ```
+4. Create the settings file. This makes both required secrets for you. Run it only once: a second run replaces the database password. ✅
+   ```bash
+   (umask 077; printf 'POSTGRES_PASSWORD=%s\nGAUGE_TOKEN=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > .env)
+   ```
+   Moving from an old server? Skip this command. Copy the old `.env` here, then [copy the old data](#4-database-and-data).
+5. Go to the homelab folder. ✅
+   ```bash
+   cd /mnt/Data/Github/homelab
+   ```
+6. Start Gauge. Wait for the line `Deployed gauge ...`. ✅
+   ```bash
+   ./scripts/pull-deploy-gauge.sh /mnt/Data/Github/gauge
+   ```
+
+**Check that it works:**
+
+1. Run this on the server. It must print `{"status":"ok"}`. ✅
+   ```bash
+   curl -sS http://127.0.0.1:8810/healthz
+   ```
+2. Open <https://gauge.hamzacodes.dev>. A new server shows "No runs yet". ⚠️
+
+| Fill in | Required? | Where to get it |
+|---|---|---|
+| `POSTGRES_PASSWORD` | yes | Step 4 makes it |
+| `GAUGE_TOKEN` | yes | Step 4 makes it. Give the same value to projects that upload their runs here |
+| `ANTHROPIC_API_KEY` | no | [platform.claude.com](https://platform.claude.com/settings/keys). Only for the [daily paid run](#3-settings) |
+
+Something failed, or you need more? The details are below, with the same marks. The ✅ steps were run on 2026-12-25 or later with made-up secrets.
+"homelab" means the private repository from step 1.
 
 ### 1. Before you start ⚠️
 
@@ -132,7 +170,9 @@ cd /mnt/Data/Github/gauge
 
 Keep this path: homelab's `projects/gauge.conf` points to it. Do not edit files here, because a deploy refuses a checkout with local changes (`.env` is ignored by Git and is fine).
 
-### 3. Settings ✅
+### 3. Settings
+
+Tested ✅.
 
 **Moving from an old server?** Copy its `.env` instead (then `chmod 600 .env`): the database password must match the data. Otherwise this writes a new one with random secrets:
 
@@ -146,24 +186,31 @@ S
 
 To switch on the daily run, open `.env` in an editor and add `COMPOSE_PROFILES=live` and `ANTHROPIC_API_KEY=` followed by the key.
 
-Every setting that `docker-compose.yml` reads from `.env`:
+Required settings:
 
-| Setting | Required | What it is |
+| Setting | What it is |
+|---|---|
+| `POSTGRES_PASSWORD` | Database password. Letters and digits only, because it becomes part of a URL. Used when the database is first created; [changing it later](#7-later-deploys-and-changes) takes one more step |
+| `GAUGE_TOKEN` | Token that uploads runs, and reads them. Projects that upload to this server need the same value |
+
+Optional settings. Leave them out unless you need them:
+
+| Setting | Without it | What it is |
 |---|---|---|
-| `POSTGRES_PASSWORD` | yes | Database password. Letters and digits only, because it becomes part of a URL. Used when the database is first created; [changing it later](#7-later-deploys-and-changes) takes one more step |
-| `GAUGE_TOKEN` | yes | Token that uploads runs, and reads them. Projects that upload to this server need the same value |
-| `GAUGE_READ_TOKEN` | no, empty | Second token that can read runs but not upload. Make it with `openssl rand -hex 32` |
-| `GAUGE_PUBLIC_READ` | no, `0` | `1` lets anyone read runs through the API, with full prompts and outputs |
-| `COMPOSE_PROFILES` | no, empty | `live` starts the daily run (`gauge-live-eval`). It needs `ANTHROPIC_API_KEY`; without it every run fails and nothing is uploaded |
-| `ANTHROPIC_API_KEY` | only with `live` | Used by the daily run and the free "Run it yourself" allowance. Without it, visitors can only use their own key |
-| `GAUGE_LIVE_DAILY_CAP_USD` | no, `0.01` | Most that both may spend together per UTC day, in USD |
-| `GAUGE_LIVE_RUNS_PER_VISITOR` | no, `2` | Free runs per visitor per day |
-| `GAUGE_LIVE_AT` | no, `05:17` | Time of the daily run, in UTC |
-| `GAUGE_API_PORT`, `GAUGE_UI_PORT` | no, `8810` and `8811` | Ports on the server itself (127.0.0.1). nginx does not use them |
+| `COMPOSE_PROFILES` | no daily run | `live` starts the daily run (`gauge-live-eval`). It needs `ANTHROPIC_API_KEY`; without it every run fails and nothing is uploaded |
+| `ANTHROPIC_API_KEY` | visitors can only use their own key | Used by the daily run and the free "Run it yourself" allowance |
+| `GAUGE_LIVE_DAILY_CAP_USD` | `0.01` | Most that both may spend together per UTC day, in USD |
+| `GAUGE_LIVE_RUNS_PER_VISITOR` | `2` | Free runs per visitor per day |
+| `GAUGE_LIVE_AT` | `05:17` | Time of the daily run, in UTC |
+| `GAUGE_READ_TOKEN` | no second token | Second token that can read runs but not upload. Make it with `openssl rand -hex 32` |
+| `GAUGE_PUBLIC_READ` | `0` | `1` lets anyone read runs through the API, with full prompts and outputs |
+| `GAUGE_API_PORT`, `GAUGE_UI_PORT` | `8810` and `8811` | Ports on the server itself (127.0.0.1). nginx does not use them |
 
 Leave `GAUGE_IMAGE_TAG` out: the deploy script sets it. The compose file sets `GAUGE_DB`, `GAUGE_SERVER`, `GAUGE_LIVE_LEDGER` and `GAUGE_LIVE_STATE` itself.
 
-### 4. Database and data ✅
+### 4. Database and data
+
+Tested ✅.
 
 | Volume | Holds | On a new server |
 |---|---|---|
