@@ -205,6 +205,7 @@ Optional settings. Leave them out unless you need them:
 | `GAUGE_READ_TOKEN` | no second token | Second token that can read runs but not upload. Make it with `openssl rand -hex 32` |
 | `GAUGE_PUBLIC_READ` | `0` | `1` lets anyone read runs through the API, with full prompts and outputs |
 | `GAUGE_API_PORT`, `GAUGE_UI_PORT` | `8810` and `8811` | Ports on the server itself (127.0.0.1). nginx does not use them |
+| `POSTGRES_DATA_DIR` | Docker volume | Full path of the folder for the database files, for a faster disk. Stop the app and copy the files there first, otherwise it starts with an empty database |
 
 Leave `GAUGE_IMAGE_TAG` out: the deploy script sets it. The compose file sets `GAUGE_DB`, `GAUGE_SERVER`, `GAUGE_LIVE_LEDGER` and `GAUGE_LIVE_STATE` itself.
 
